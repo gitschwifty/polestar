@@ -53,4 +53,5 @@
 	<Script file="Trackers.lua"/>
 	<Script file="QuestieTurnIns.lua"/>
 	<Script file="Movers.lua"/>
+	<Script file="SleepingBagRoute.lua"/>
 </Ui>
