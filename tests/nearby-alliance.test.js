@@ -336,3 +336,99 @@ local rows=poll();emit({count=#rows,quest=rows[1] and rows[1].quest})`,
 	}).emitted;
 	assert.deepEqual(result,{count:1,quest:449});
 });
+
+test('dependency walks are reused on progress and rebuilt for changed route eligibility', () => {
+	const [result] = runAddon({
+		stubs: ['stub_world.lua'], before: world,
+		addons: [{ name: 'Polestar', files: ['Core/Core.xml', 'Quests/QuestDB.lua'] }, pack],
+		script: fixture + `
+local Q=Polestar.QuestDB
+Q.SetMeta({})
+local fields={};for i=1,20 do fields[i]="" end
+fields[1],fields[2],fields[3],fields[10]="'Middle",23,1,449
+Q.AddChunk("quests",448,549,string.char(10).."448"..string.char(9)..table.concat(fields,";")..string.char(10)..
+	"449"..string.char(9).."'Old;10;1"..string.char(10).."549"..string.char(9).."'Target;25;1"..string.char(10))
+register("forever/alliance/test-cache-route",{
+	{goals={{t="accept",quest=100,title="Home",map=1431,x=80,y=50}}},
+	{goals={{t="accept",quest=549,title="Target",qlvl=25,pre={448}}}},
+})
+register("forever/alliance/test-cache-pickup",{{goals={{t="accept",quest=449,title="Old",qlvl=10,npc=700,map=1431,x=40,y=50}}}})
+E.SetGuide("forever/alliance/test-cache-route")
+local each, walks=Q.Each,0
+local marker=Q.QuestRecord(448)[Q.F.PRE]
+Q.Each=function(value) if value==marker then walks=walks+1 end;return each(value) end
+stub.fire("QUEST_LOG_UPDATE");local first=poll();local cold=walks
+w.accept(101,{5});poll();local afterAccept=walks
+w.progress(101,1,1);poll();local afterProgress=walks
+E.SkipQuest(549,true);local skipped=poll();local afterSkip=walks
+local skippedPickup=0;for _,row in ipairs(skipped) do if row.quest==449 then skippedPickup=skippedPickup+1 end end
+E.SkipQuest(549,false);local restored=poll();local afterRestore=walks
+local list,calls=Polestar.Guides.List,0
+Polestar.Guides.List=function(...) calls=calls+1;return list(...) end
+Polestar.RegisterDefaults("dungeons",{enabled=true,routePreparation=true})
+E.ChooseDungeon(47,false);poll()
+emit({cold=cold>0,first=first[1] and first[1].quest,progressReused=afterProgress==afterAccept,
+	skipped=skippedPickup,skipChanged=afterSkip==afterProgress,restored=restored[1] and restored[1].quest,
+	restoredWalked=afterRestore>afterSkip,geometryCalls=calls})`,
+	}).emitted;
+	assert.deepEqual(result, { cold: true, first: 449, progressReused: true, skipped: 0,
+		skipChanged: true, restored: 449, restoredWalked: true, geometryCalls: 0 });
+});
+
+test('dungeon dependency summaries decode once per revision without loading or localizing pages', () => {
+	const [result] = runAddon({
+		stubs: ['stub_world.lua'], before: world,
+		addons: [{ name: 'Polestar', files: ['Core/Core.xml', 'Dungeons/Dungeons.lua'] }],
+		script: `
+stub.login()
+local D=Polestar.Dungeons
+local loads=0
+Polestar.Codex={Load=function() loads=loads+1;return false end}
+local empty=#D.DependencyQuests("one","A")
+D.Register("meta",{})
+local source="return {quests={{id=1,faction='A',classes={'MAGE'},chain={9}},{id=2,faction='H'}}}"
+D.Register("dungeon",{one={}},{one=source})
+local original,decodes=loadstring,0
+loadstring=function(...) decodes=decodes+1;return original(...) end
+local a=D.DependencyQuests("one","A");local h=D.DependencyQuests("one","H");local warm=decodes
+D.Register("dungeon",{one={}},{one=source})
+local b=D.DependencyQuests("one","A")
+loadstring=original
+emit({empty=empty,loads=loads,warm=warm,cold=decodes,id=a[1].id,horde=h[1].id,chain=a[1].chain[1],class=a[1].classes[1],again=b[1].id})`,
+	}).emitted;
+	assert.deepEqual(result, { empty: 0, loads: 0, warm: 1, cold: 2, id: 1, horde: 2, chain: 9, class: 'MAGE', again: 1 });
+});
+
+test('skill predicates, manual marks and reloaded prerequisite links refresh useful pickups', () => {
+	const [result] = runAddon({
+		stubs: ['stub_world.lua'], before: world,
+		addons: [{ name: 'Polestar', files: ['Core/Core.xml', 'Quests/QuestDB.lua'] }, pack],
+		script: fixture + `
+local Q=Polestar.QuestDB
+Q.SetMeta({})
+local f={};for i=1,20 do f[i]="" end
+f[1],f[2],f[3],f[10]="'Middle",23,1,449
+Q.AddChunk("quests",448,549,string.char(10).."448"..string.char(9)..table.concat(f,";")..string.char(10)..
+	"449"..string.char(9).."'First;10;1"..string.char(10).."450"..string.char(9).."'Second;10;1"..string.char(10)..
+	"549"..string.char(9).."'Target;25;1"..string.char(10))
+local route="forever/alliance/test-live-cache"
+register(route,{
+	{goals={{t="accept",quest=100,title="Home",map=1431,x=80,y=50}}},
+	{when={{k="skill",name="Alchemy",skillLine=171,n=50}},goals={{t="accept",quest=549,title="Target",qlvl=25,pre={448}}}},
+})
+local function pickup(q) return {t="accept",quest=q,title="Pickup",qlvl=10,npc=700,map=1431,x=40,y=50} end
+register("forever/alliance/test-live-pickups",{{goals={pickup(449),pickup(450)}}})
+E.SetGuide(route);stub.fire("QUEST_LOG_UPDATE")
+local function id() local r=poll();return r[1] and r[1].quest or 0 end
+local before=id();w.learnSkill(171,"Alchemy",50);local skilled=id()
+Polestar.CharState().manual[route]={ ["2:1"]=true };stub.fire("QUEST_LOG_UPDATE");local marked=id()
+Polestar.CharState().manual[route]=nil;stub.fire("QUEST_LOG_UPDATE");local restored=id()
+local record=Q.QuestRecord(448);local replacement={};for k,v in pairs(record) do replacement[k]=v end
+replacement[Q.F.PRE]=450
+local original=Q.QuestRecord
+Q.QuestRecord=function(q) if q==448 then return replacement end;return original(q) end
+Polestar.Fire("QUESTDB_LOADED");local reloaded=id()
+emit({before=before,skilled=skilled,marked=marked,restored=restored,reloaded=reloaded})`,
+	}).emitted;
+	assert.deepEqual(result, { before: 0, skilled: 449, marked: 0, restored: 449, reloaded: 450 });
+});

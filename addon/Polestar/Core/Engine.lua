@@ -13105,7 +13105,9 @@ function Own.externalNeeds(live)
 	if not (Q and Q.IsLoaded()) then return needed end
 	local chain, level = Own.chainOf(guide), player.level or 1
 	local ctx = Q.PlayerContext(player, Own.questCtx)
+	local watched, watching, roots = {}, {}, {}
 	local function open(q)
+		if not watching[q] then watching[q] = true; watched[#watched + 1] = q end
 		if questDone(q) or Own.questSkipped(q) or (state.feedSkips or NONE)[q] then return false end
 		local rec = Q.QuestRecord(q)
 		if rec then
@@ -13124,14 +13126,17 @@ function Own.externalNeeds(live)
 		local skips, ticks = state.skipped[source.id] or NONE, state.manual[source.id] or NONE
 		local key, qlvl = Own.key(ref.s, ref.g), tonumber(goal.qlvl)
 		local rec = Q.QuestRecord(goal.quest)
-		if qlvl and qlvl >= level - 2 and qlvl <= level + Own.HERE_ABOVE and rec and Q.IsEligible(rec, ctx)
+		local eligible = qlvl and qlvl >= level - 2 and qlvl <= level + Own.HERE_ABOVE and rec and Q.IsEligible(rec, ctx)
 			and (source ~= guide or ref.s >= live) and not skips[ref.s] and not skips[key] and not ticks[key]
 			and Guides.Matches(ref.step.only, player) and Guides.Matches(goal.only, player)
-			and Own.externalStepOk(ref.step, (state.when[source.id] or NONE)[ref.s]) then
+			and Own.externalStepOk(ref.step, (state.when[source.id] or NONE)[ref.s])
+		if eligible then
 			local closed
 			for _, other in ipairs(goal.closedBy or NONE) do if questDone(other) or Compat().IsOnQuest(other) then closed = true end end
-			if not closed then push(goal.quest) end
+			eligible = not closed
 		end
+		roots[#roots + 1] = eligible and "1" or "0"
+		if eligible then push(goal.quest) end
 	end
 	local D = ns.Dungeons
 	-- Never force-load a reference pack from movement. Declined, outleveled
@@ -13139,11 +13144,15 @@ function Own.externalNeeds(live)
 	if D and D.Meta and D.Meta() and D.IsEnabled() then
 		for _, d in ipairs(D.List()) do
 			local floor, ceiling = tonumber(d.minLevel), tonumber(d.maxLevel)
-			if d.kind == "dungeon" and floor and ceiling and floor <= level + Own.HERE_ABOVE and ceiling >= level
-				and not Engine.EnemyCityDungeon(d.map) and Own.dungeonAnswer(d.map) == true then
-				for _, q in ipairs(D.Quests(d.key, "A")) do
+			local eligible = d.kind == "dungeon" and floor and ceiling and floor <= level + Own.HERE_ABOVE and ceiling >= level
+				and not Engine.EnemyCityDungeon(d.map) and Own.dungeonAnswer(d.map) == true
+			roots[#roots + 1] = eligible and ("d" .. tostring(d.key) .. ":1") or ("d" .. tostring(d.key) .. ":0")
+			if eligible then
+				local quests = D.DependencyQuests and D.DependencyQuests(d.key, "A") or D.Quests(d.key, "A")
+				for _, q in ipairs(quests) do
 					local why
 					if D.QuestFor then local who; who, why = D.QuestFor(q) end
+					roots[#roots + 1] = "q" .. tostring(q.id) .. (why and ":0" or ":1")
 					if not why and open(q.id) then
 						push(q.id, true)
 						for _, pre in ipairs(q.chain or NONE) do push(pre, true) end
@@ -13152,6 +13161,20 @@ function Own.externalNeeds(live)
 			end
 		end
 	end
+	-- Recheck every fact the previous walk observed, including closed nodes.
+	-- Objective progress is deliberately absent: only membership/completion,
+	-- root eligibility and live predicates can change this set.
+	local rootKey = table.concat(roots, ",")
+	local revision = D and D.DependencyRevision and D.DependencyRevision()
+	local old = Own.externalNeedsCache
+	local function watchKey(ids)
+		local bits = {}
+		for _, q in ipairs(ids) do bits[#bits + 1] = open(q) and "1" or "0" end
+		return table.concat(bits)
+	end
+	if old and old.guide == guide and old.live == live and old.chain == chain and old.level == level
+		and old.state == state and old.Q == Q and old.D == D and old.revision == revision and old.roots == rootKey
+		and old.watchKey == watchKey(old.watched) then return old.needed end
 	while queue[head] and head <= 2048 do
 		local q = queue[head]; head = head + 1
 		for _, list in ipairs(chain.pres[q] or NONE) do for _, pre in ipairs(list) do push(pre, true) end end
@@ -13163,6 +13186,9 @@ function Own.externalNeeds(live)
 		end
 	end
 	if queue[head] then return {} end -- incomplete traversal proves no pickup useful
+	local key = watchKey(watched)
+	Own.externalNeedsCache = { guide = guide, live = live, chain = chain, level = level, state = state,
+		Q = Q, D = D, revision = revision, roots = rootKey, watched = watched, watchKey = key, needed = needed }
 	return needed
 end
 
@@ -13286,12 +13312,19 @@ function Own.externalStepOk(step, latched)
 	return true
 end
 
-for _, event in ipairs({ "GUIDE_REGISTERED", "GUIDES_REGISTERED", "PACKS_CHANGED", "CODEX_LOADED", "QUESTDB_LOADED", "DUNGEON_ANSWERED" }) do
+for _, event in ipairs({ "GUIDE_REGISTERED", "GUIDES_REGISTERED", "PACKS_CHANGED" }) do
 	ns.On(event, function()
+		Own.externalNeedsCache = nil
 		if Own.fieldIndex then
 			Own.fieldIndex, Own.hereDirty = nil, true
 			requestUpdate()
 		end
+	end)
+end
+for _, event in ipairs({ "CODEX_LOADED", "QUESTDB_LOADED", "DUNGEON_ANSWERED" }) do
+	ns.On(event, function()
+		Own.externalNeedsCache, Own.hereDirty = nil, true
+		requestUpdate()
 	end)
 end
 
@@ -14337,6 +14370,16 @@ end
 for _, event in ipairs({ "QUEST_ACCEPTED", "QUEST_REMOVED", "QUEST_TURNED_IN", "QUEST_LOG_UPDATE", "UNIT_QUEST_LOG_CHANGED", "PLAYER_LEVEL_UP", "BAG_UPDATE_DELAYED" }) do
 	ns.RegisterEvent(event, Own.hereChanged)
 end
+-- Live route predicates can change without a quest-log event. Rebuild the
+-- candidates so their root checks see those changes immediately.
+for _, event in ipairs({ "PLAYER_XP_UPDATE", "PLAYER_MONEY", "SKILL_LINES_CHANGED", "CHAT_MSG_SKILL",
+	"TRADE_SKILL_SHOW", "TRADE_SKILL_LIST_UPDATE", "LEARNED_SPELL_IN_SKILL_LINE", "SPELLS_CHANGED",
+	"NEW_RECIPE_LEARNED", "UPDATE_FACTION", "CHAT_MSG_COMBAT_FACTION_CHANGE", "MAP_EXPLORATION_UPDATED",
+	"ACHIEVEMENT_EARNED", "CRITERIA_UPDATE", "CRITERIA_EARNED", "UNIT_AURA", "PLAYER_EQUIPMENT_CHANGED",
+	"PLAYERBANKSLOTS_CHANGED", "BAG_UPDATE_COOLDOWN", "SPELL_UPDATE_COOLDOWN", "HEARTHSTONE_BOUND" }) do
+	ns.RegisterEvent(event, function() Own.hereChanged(); requestUpdate() end)
+end
+ns.On("SETTING_CHANGED", function() Own.hereDirty = true; requestUpdate() end)
 -- PLAYER_SKIPPED_QUEST comes after the skip's evaluation: one more.
 for _, msg in ipairs({ "PINS_CHANGED", "PLAYER_SKIPPED_STEP", "PLAYER_SKIPPED_QUEST" }) do
 	ns.On(msg, function()

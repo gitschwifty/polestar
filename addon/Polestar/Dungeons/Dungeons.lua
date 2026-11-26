@@ -97,6 +97,8 @@ Dungeons.IsEnabled = enabled
 
 local meta
 local summaries = {} -- key -> summary table
+local dependencyQuests = {} -- compact, untranslated page facts, reset with the sources
+local dependencyRevision = 0
 local sources = {} -- key -> page source (string)
 local openKey, openPage -- the one decoded page
 local bestAt = {} -- key -> level | false (Dungeons.BestAt)
@@ -107,17 +109,23 @@ local bestAt = {} -- key -> level | false (Dungeons.BestAt)
 
 function Dungeons.Register(group, a, b)
 	if group == "meta" then
-		if type(a) == "table" then meta = a end
+		if type(a) == "table" then
+			meta, dependencyQuests = a, {}
+			dependencyRevision = dependencyRevision + 1
+		end
 	elseif group == "dungeon" then
 		if type(a) == "table" then for k, v in pairs(a) do summaries[k] = v end end
 		if type(b) == "table" then for k, v in pairs(b) do sources[k] = v end end
-		openKey, openPage, bestAt = nil, nil, {}
+		openKey, openPage, bestAt, dependencyQuests = nil, nil, {}, {}
+		dependencyRevision = dependencyRevision + 1
 	elseif group == "marks" then
 		-- The dungeon marks per side, as the Codex build wrote them (Dungeons/Mark.lua reads them).
 		if type(a) == "table" then Dungeons.marks = a end
 		if Dungeons.MarksChanged then Dungeons.MarksChanged() end
 	end
 end
+
+function Dungeons.DependencyRevision() return dependencyRevision end
 
 function Dungeons.Meta() return meta end
 
@@ -344,6 +352,28 @@ local function pageFacts(key)
 	setfenv(fn, {})
 	local ok, p = pcall(fn)
 	return ok and type(p) == "table" and p or nil
+end
+
+-- Dependency lookup needs no names, rewards or journal page. Keep only the
+-- fields used by QuestFor and the prerequisite walk, for this data revision.
+-- Unlike ready(), this entry point never loads the Codex on its own.
+function Dungeons.DependencyQuests(key, faction)
+	if not (meta and enabled()) then return {} end
+	local all = dependencyQuests[key]
+	if not all then
+		local p = pageFacts(key)
+		if not p then return {} end
+		all = {}
+		for _, q in ipairs(p.quests or {}) do
+			all[#all + 1] = { id = q.id, faction = q.faction, classes = q.classes, chain = q.chain }
+		end
+		dependencyQuests[key] = all
+	end
+	local out = {}
+	for _, q in ipairs(all) do
+		if faction == nil or q.faction == nil or q.faction == faction then out[#out + 1] = q end
+	end
+	return out
 end
 
 local function deriveBestAt(key, s)
