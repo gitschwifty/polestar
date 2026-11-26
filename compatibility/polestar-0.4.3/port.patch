@@ -1,0 +1,1699 @@
+--- a/Polestar/Core/Engine.lua
++++ b/Polestar/Core/Engine.lua
+@@ -41,10 +41,12 @@
+ 	trainReminder = "2", -- "2" | "1" | "off": remind to visit the class trainer every 2 levels, every level, never
+ 	offerClassQuests = true, -- offer a Class guide in a tab when it opens for the character (QoL/ClassQuests.lua)
+ 	groupQuests = "ask", -- "ask" | "do" | "skip": the answer at a group quest (`when group`) the player has not answered (Own.groupAnswer)
+-	dungeons = "skip", -- "skip" | "ask" | "run": "Dungeons in my route", the answer for a dungeon (`when dungeon`) the character has not answered one by one (Own.dungeonAnswer)
++	dungeons = "prepare", -- "prepare" (Alliance on-way pickups) | "skip" | "ask" | "run"; each dungeon can still be declined
+ 	lostQuests = "ask", -- "ask" | "back" | "skip": a quest the route had passed that leaves the log (abandoned, failed): the window asks, or the guide goes back for it or skips it at once (Own.holdLost)
+ 	suggestFrom = "guides", -- pack id the suggestions come from (Guides.SuggestSource); ours fill in
+ 	whileHere = true, -- "While you're here": a quick objective of a later step close by, as one line under the step (Own.hereBuild)
++	whileHereMobLevels = 1, -- normal mobs above the player; Alliance defaults are set at login
++	whileHereCrossPickups = "chains", -- "chains" | "all" | "off": extra pickups from other Alliance guides
+ 	whileHereRadius = 180, -- yards from the centre of a place its target spawns (Spots.dist, never the area's edge) at which it shows (60-400); it goes past 100/60 of that, at most Own.HERE_CLEAR_MAX
+ 	whileHereTurnins = true, -- also a quest ready to hand in whose NPC is little out of the way (Own.hereDetour)
+ 	whileHereTurninSeconds = 20, -- seconds of extra walking a hand-in may cost (0-60); an NPC in the town the player rests in counts whatever it costs
+@@ -324,7 +326,7 @@
+ 		chainNeedsCache[g.steps] = c
+ 	end
+ 	local open = {}
+-	local pres, accepts = {}, {}
++	local pres, accepts, acceptRefs = {}, {}, {}
+ 	-- unknown: a guide down the chain is not loaded, so what it needs is not known.
+ 	local unknown = false
+ 	local seenIds, queue, head = {}, { g }, 1
+@@ -333,8 +335,8 @@
+ 		head = head + 1
+ 		if not seenIds[cur.id] then
+ 			seenIds[cur.id] = true
+-			for _, step in ipairs(cur.steps) do
+-				for _, goal in ipairs(step.goals) do
++			for si, step in ipairs(cur.steps) do
++				for gi, goal in ipairs(step.goals) do
+ 					if goal.t == "accept" and goal.quest then
+ 						local list = pres[goal.quest]
+ 						if not list then
+@@ -346,6 +348,7 @@
+ 						if type(goal.pre) == "table" then list[#list + 1] = goal.pre end
+ 						if type(goal.preAll) == "table" then list[#list + 1] = goal.preAll end
+ 						accepts[#accepts + 1] = goal
++						acceptRefs[#acceptRefs + 1] = { source = cur, step = { only = step.only, when = step.when }, s = si, g = gi, goal = goal }
+ 					end
+ 				end
+ 			end
+@@ -363,7 +366,7 @@
+ 		end
+ 	end
+ 	if queue[head] then unknown = true end -- past the walk's cap
+-	c.chain, c.open = { accepts = accepts, pres = pres, unknown = unknown }, open
++	c.chain, c.open = { accepts = accepts, acceptRefs = acceptRefs, pres = pres, unknown = unknown }, open
+ 	return c.chain
+ end
+ 
+@@ -837,7 +840,8 @@
+ -- go with it, their prerequisite no longer coming (Own.preBlocked).
+ function Own.questSkipped(q)
+ 	local list = ns.CharState().skippedQuests
+-	return type(list) == "table" and list[q] == true
++	return (type(list) == "table" and list[q] == true)
++		or (ns.DungeonXP and ns.DungeonXP.IsOmitted(q)) or false
+ end
+ 
+ -- Accepts a leveling guide's route passed because the character was under
+@@ -1253,18 +1257,24 @@
+ -- this dungeon, per character (CharState().dungeons[map], Engine.ChooseDungeon:
+ -- Options, Discovery, Dungeons, or the guide window's question), else the
+ -- answer for every dungeon (behavior.dungeons, "Dungeons in my route": "run",
+--- "ask": none, anything else Skip, the default, so the solo route is what a
+--- player gets until they choose). A dungeon the compiler found no Map id for
++-- "ask": none, "prepare": Alliance route pickups, otherwise Skip).
++-- A dungeon the compiler found no Map id for
+ -- is never run, nor is a city dungeon of the other faction
+ -- (Engine.EnemyCityDungeon), whatever the answers, nor is any while dungeons
+--- in the route are held back (ns.dungeonRoute off: every answer reads Skip,
++-- in the route are held back (Engine.DungeonRouteOn false: every answer reads Skip,
+ -- the saved ones are kept).
+ function Own.dungeonAnswer(map)
+-	if type(map) ~= "number" or not ns.dungeonRoute or Engine.EnemyCityDungeon(map) then return false end
++	if type(map) ~= "number" or not Engine.DungeonRouteOn() or Engine.EnemyCityDungeon(map) then return false end
+ 	local answer = ns.CharState().dungeons[map]
+ 	if answer ~= nil then return answer == true end
+ 	local all = ns.Get("behavior.dungeons")
+ 	if all == "run" then return true elseif all == "ask" then return nil end
++	-- Prepare the route's convenient Alliance pickups, then offer a departure
++	-- choice at its run. A saved Skip remains Skip. Wailing Caverns is an
++	-- explicit outing, not an automatic Alliance detour.
++	if all == "prepare" and Compat().GetPlayerFaction() == "Alliance" and ns.Get("dungeons.routePreparation") then
++		return map ~= 43
++	end
+ 	return false
+ end
+ 
+@@ -3460,8 +3470,19 @@
+ -- player's level + ABOVE) while it has a spot (not an alternative) at or
+ -- below it and one above it; nil: every spot. A spot's level is its own
+ -- `lvl`, else the goal's.
++function Spots.mobLevels(goal)
++	if goal and (goal.group or goal.escort or goal.limit) then return Spots.ABOVE end
++	return math.min(3, math.max(0, tonumber(ns.Get("behavior.whileHereMobLevels")) or Spots.ABOVE))
++end
++
++ns.OnLogin(function()
++	if Compat().GetPlayerFaction() == "Alliance" then
++		ns.RegisterDefaults("behavior", { whileHereRadius = 300, whileHereMobLevels = 2 })
++	end
++end)
++
+ function Spots.cap(goal)
+-	local top = player and player.level and player.level + Spots.ABOVE
++	local top = player and player.level and player.level + Spots.mobLevels(goal)
+ 	if not top then return nil end
+ 	local lvl, low, high = goal.lvl, false, false
+ 	for _, s in ipairs(goal.spots) do
+@@ -6544,7 +6565,7 @@
+ -- 200 locals.)
+ function Own.carriedTo(s, g, goal, status)
+ 	local to = goal.carriedTo
+-	if not to or status == "na" or status == "skipped" then return nil end
++	if not to or s < 1 or status == "na" or status == "skipped" then return nil end
+ 	local goals = guide.steps[s].goals
+ 	for i = g + 1, #goals do
+ 		local o = goals[i]
+@@ -7359,6 +7380,7 @@
+ -- dwell (Spots.isLeft) do not count: a goal with every place left measures
+ -- nil, so another field goal of the step takes over.
+ function Own.fieldDistance(goal, c, px, py, top, centre)
++	if top and (goal.group or goal.escort or goal.limit) then top = (player.level or 1) + Spots.ABOVE end
+ 	local best, low
+ 	local lvl = goal.lvl
+ 	local now, places = GetTime(), false
+@@ -7393,6 +7415,7 @@
+ -- when the step was first shown, and says nothing about the walk.
+ -- Reading this must not change a camp the player pinned or its visit state.
+ function Own.fieldPoint(goal, c, px, py, top, led)
++	if top and (goal.group or goal.escort or goal.limit) then top = (player.level or 1) + Spots.ABOVE end
+ 	local now = GetTime()
+ 	if not goal.spots then
+ 		if Spots.isLeft(goal, goal, now) then return nil end
+@@ -7493,7 +7516,7 @@
+ 		end
+ 	end
+ 	if not qlvl or qlvl <= 0 then return 0 end
+-	local above = math.max(0, qlvl - level - Spots.ABOVE)
++	local above = math.max(0, qlvl - level - Spots.mobLevels(goal))
+ 	return Own.DELAY_YARDS * math.min(above, Own.DELAY_LEVELS) ^ 2
+ end
+ 
+@@ -7695,7 +7718,7 @@
+ 	local pick = cur
+ 	-- Held while the player fights and Spots.SETTLE seconds after (Spots.busy).
+ 	if c and not (cur and (fighting or Spots.busy())) then
+-		local top = player and player.level and player.level + Spots.ABOVE
++		local top = player and player.level and player.level + Spots.mobLevels()
+ 		local best, bestD, curD, low, lowD, curLow
+ 		local centre = Own.allKills(s, list)
+ 		for i, g in ipairs(list) do
+@@ -11836,9 +11859,12 @@
+ 	return Own.dungeonAnswer(map) == true
+ end
+ 
+--- Whether dungeons in the route are offered at all (ns.dungeonRoute, Core/Init.lua):
+--- off, every dungeon is skipped and no window offers the choice.
+-function Engine.DungeonRouteOn() return ns.dungeonRoute == true end
++-- Alliance preparation uses the existing conditional pickup/run anchors.
++-- The global rollout flag and the Horde's previous behavior stay separate.
++function Engine.DungeonRouteOn()
++	return ns.dungeonRoute == true or (Compat().GetPlayerFaction() == "Alliance"
++		and ns.Get("dungeons.enabled") and ns.Get("dungeons.routePreparation")) and true or false
++end
+ 
+ -- true (run it), false (skip it) or nil (ask), as the route reads it.
+ function Engine.DungeonAnswer(map) return Own.dungeonAnswer(map) end
+@@ -11848,7 +11874,7 @@
+ -- of the other faction (Engine.EnemyCityDungeon). Nothing while dungeons in the
+ -- route are held back (Engine.DungeonRouteOn): the saved answers stay as they are.
+ function Engine.ChooseDungeon(map, answer)
+-	if not ns.dungeonRoute or type(map) ~= "number" or (answer ~= nil and answer ~= true and answer ~= false) then return end
++	if not Engine.DungeonRouteOn() or type(map) ~= "number" or (answer ~= nil and answer ~= true and answer ~= false) then return end
+ 	if answer == true and Engine.EnemyCityDungeon(map) then return end
+ 	ns.CharState().dungeons[map] = answer
+ 	Own.dungeonGen = Own.dungeonGen + 1
+@@ -11981,7 +12007,7 @@
+ -- held back (Engine.DungeonRouteOn), so nothing offers them.
+ Own.guideDungeons = nil -- { n = guides listed, out }
+ function Engine.GuideDungeons()
+-	if not ns.dungeonRoute then return {} end
++	if not Engine.DungeonRouteOn() then return {} end
+ 	if not player then refreshPlayer() end
+ 	local list = Guides.List()
+ 	local cached = Own.guideDungeons
+@@ -13012,7 +13038,7 @@
+ Own.dungeonGen = 0
+ function Own.numbersOf(g)
+ 	if not player then refreshPlayer() end
+-	local key = tostring(player.class) .. "/" .. tostring(player.race) .. "/" .. tostring(player.faction) .. "/" .. Own.dungeonGen .. (ns.dungeonRoute and "/d" or "")
++	local key = tostring(player.class) .. "/" .. tostring(player.race) .. "/" .. tostring(player.faction) .. "/" .. Own.dungeonGen .. (Engine.DungeonRouteOn() and "/d" or "")
+ 	local n = Own.numbering[g]
+ 	if n and n.key == key then return n end
+ 	n = { key = key, of = {}, hidden = {}, total = 0 }
+@@ -13620,9 +13646,9 @@
+ --     quest, of an item the goal's quest needs for its work (an item the
+ --     step gets for its own later goal: Cozzle's Key before his footlocker,
+ --     #2330) holds it back until that collect is done (Own.hereAfterOwn);
+---   * with mobs at most HERE_MOBS_ABOVE levels over the player (a spot's `lvl`,
+---     else the goal's), measured to such places only (Fitz: never send a solo
+---     player at mobs 2 or more levels above them; 1 is fine);
++--   * with mobs within the configured normal level allowance (a spot's `lvl`,
++--     else the goal's), measured to such places only; group and escort work
++--     keeps the conservative allowance;
+ --   * any size: whatever is left (15 quilboars as much as 2), the player is there
+ --     already.
+ -- One objective is one line, however many steps hold it (Own.hereGroups:
+@@ -13689,7 +13715,6 @@
+ Own.HERE_ORDER = 30 -- yards a shown line must be nearer to move up past another
+ Own.HERE_REPICK = 25 -- yards moved before the nearest are picked again
+ Own.HERE_ABOVE = 2 -- levels a pick-up's quest (`qlvl`) may be above the player
+-Own.HERE_MOBS_ABOVE = 1 -- levels a line's mobs may be above the player
+ -- A hand-in (Own.hereDetour): in reach while its detour is at most the
+ -- player's seconds (behavior.whileHereTurninSeconds), or its NPC is within
+ -- HERE_TOWN yards while the player rests in a town (an inn's or a city's
+@@ -14537,13 +14562,13 @@
+ -- quest's, not the objective's: a quest whose clicks need different items
+ -- shows each of them with any one of those in the bags. True for a quest
+ -- that uses none, and without the quest database, which alone knows them.
+-function Own.hereCarries(q)
++function Own.hereCarries(q, externalUses)
+ 	local Q = ns.QuestDB
+ 	local r = Q and Q.IsLoaded() and Q.QuestRecord(q)
+ 	local v = r and r[Q.F.ITEMS]
+ 	if not v then return true end
+ 	local idx = Own.hereIndex[guide]
+-	local own = idx and idx.uses[q]
++	local own = externalUses or (idx and idx.uses[q])
+ 	local C, uses = Compat(), false
+ 	for _, id in Q.Each(v) do
+ 		if not (own and own[id]) and Q.UsesOnly(q, id) then
+@@ -14561,14 +14586,15 @@
+ -- Goblin Sponsorship's blueprints). Either signal alone holds nothing back:
+ -- a drop collected on the way for another reason, or an item the quest
+ -- names that the guide leaves to the player.
+-function Own.hereAfterOwn(s, g, q)
++function Own.hereAfterOwn(s, g, q, externalStep)
+ 	local Q = ns.QuestDB
+ 	if not (Q and Q.IsLoaded()) then return false end
+-	local goals = guide.steps[s].goals
++	local goals = (externalStep or guide.steps[s]).goals
+ 	for i = 1, g - 1 do
+ 		local other = goals[i]
+ 		if other.t == "collect" and other.quest == nil and other.item and Q.UsesOnly(q, other.item)
+-			and goalApplies(other) and not goalDone(s, i, other) then
++			and ((externalStep and Guides.Matches(other.only, player) and not countState(other))
++				or (not externalStep and goalApplies(other) and not goalDone(s, i, other))) then
+ 			return true
+ 		end
+ 	end
+@@ -14769,7 +14795,7 @@
+ 	if t == "use" and goal.item and C.GetItemCount(goal.item) < 1 then return nil end
+ 	if t == "interact" and not Own.hereCarries(q) then return nil end
+ 	if Own.hereAfterOwn(s, g, q) then return nil end
+-	if not Own.hereLevelOk(goal, Own.hereTop) then return nil end
++	if not Own.hereLevelOk(goal, (player.level or 1) + Spots.mobLevels(goal)) then return nil end
+ 	local wait = Own.waitForHuntPartner(s, goal, live, nearTo)
+ 	if wait == true then return nil end
+ 	local left = (max or goal.count or 1) - (cur or 0)
+@@ -15109,6 +15135,249 @@
+ 	if aimed then requestUpdate() end
+ end
+ 
++-- Index actual goal maps: a guide can cross zones, and the same objective can
++-- have a camp in each. A goal's spots use its map and coordinate frame.
++Own.ALLIANCE_STEP = -5
++function Own.allianceFields()
++	if Own.fieldIndex then return Own.fieldIndex end
++	local maps, quests, serial = {}, {}, 0
++	for _, header in ipairs(Guides.List()) do
++		local source = Guides.Get(header.id)
++		if source and source.pack == "guides" and source.id:match("^forever/alliance/")
++			and source.category == "Leveling" and Guides.GuideMatches(source, player) then
++			local wasLoaded = rawget(source, "steps")
++			for s, step in ipairs(source.steps) do
++				for g, goal in ipairs(step.goals) do
++					local q = goal.quest
++					if q then
++						local record = quests[q]
++						if not record then record = {}; quests[q] = record end
++						if goal.group or goal.escort or goal.limit then record.restricted = true end
++						if goal.t == "abandon" then record.abandoned = true end
++						if goal.t == "use" and goal.item then
++							record.uses = record.uses or {}
++							record.uses[goal.item] = true
++						end
++						if Own.HERE_VERBS[goal.t] then record.worked = true end
++						local take = goal.t == "accept" and goal.npc and not (goal.item or goal.optional)
++						if (take or Own.HERE_VERBS[goal.t] or goal.t == "complete") and goal.map and goal.x and goal.y
++							and not goal.candidates and not goal.either then
++							local bucket = maps[goal.map]
++							if not bucket then bucket = {}; maps[goal.map] = bucket end
++							serial = serial + 1
++							bucket[#bucket + 1] = { id = source.id, s = s, g = g, q = q, record = record,
++								serial = serial, take = take and true or false }
++						end
++					end
++				end
++			end
++			if not wasLoaded then Guides.Release(source.id) end
++		end
++	end
++	Own.fieldIndex = maps
++	return maps
++end
++
++-- Only NPC pickups with confirmed database eligibility. Object and item
++-- starts can need a preceding interaction that a distant route supplied.
++-- Build once with nearby candidates, not on each position poll. A random
++-- quest being available is not evidence that this route needs it.
++function Own.externalNeeds(live)
++	local Q, state = ns.QuestDB, ns.CharState()
++	local needed, seen, queue, head = {}, {}, {}, 1
++	if not (Q and Q.IsLoaded()) then return needed end
++	local chain, level = Own.chainOf(guide), player.level or 1
++	local ctx = Q.PlayerContext(player, Own.questCtx)
++	local function open(q)
++		if questDone(q) or Own.questSkipped(q) or (state.feedSkips or NONE)[q] then return false end
++		local rec = Q.QuestRecord(q)
++		if rec then
++			if not Q.IsEligible(rec, ctx) then return false end
++			for _, other in Q.Each(rec[Q.F.EXCL]) do if questDone(other) or Compat().IsOnQuest(other) then return false end end
++		end
++		return true
++	end
++	local function push(q, keep)
++		if not q or not open(q) then return end
++		if keep then needed[q] = true end
++		if not seen[q] then seen[q] = true; queue[#queue + 1] = q end
++	end
++	for _, ref in ipairs(chain.acceptRefs) do
++		local goal, source = ref.goal, ref.source
++		local skips, ticks = state.skipped[source.id] or NONE, state.manual[source.id] or NONE
++		local key, qlvl = Own.key(ref.s, ref.g), tonumber(goal.qlvl)
++		local rec = Q.QuestRecord(goal.quest)
++		if qlvl and qlvl >= level - 2 and qlvl <= level + Own.HERE_ABOVE and rec and Q.IsEligible(rec, ctx)
++			and (source ~= guide or ref.s >= live) and not skips[ref.s] and not skips[key] and not ticks[key]
++			and Guides.Matches(ref.step.only, player) and Guides.Matches(goal.only, player)
++			and Own.externalStepOk(ref.step, (state.when[source.id] or NONE)[ref.s]) then
++			local closed
++			for _, other in ipairs(goal.closedBy or NONE) do if questDone(other) or Compat().IsOnQuest(other) then closed = true end end
++			if not closed then push(goal.quest) end
++		end
++	end
++	local D = ns.Dungeons
++	-- Never force-load a reference pack from movement. Declined, outleveled
++	-- and enemy-capital dungeons cannot justify extra quest-log clutter.
++	if D and D.Meta and D.Meta() and D.IsEnabled() then
++		for _, d in ipairs(D.List()) do
++			local floor, ceiling = tonumber(d.minLevel), tonumber(d.maxLevel)
++			if d.kind == "dungeon" and floor and ceiling and floor <= level + Own.HERE_ABOVE and ceiling >= level
++				and not Engine.EnemyCityDungeon(d.map) and Own.dungeonAnswer(d.map) == true then
++				for _, q in ipairs(D.Quests(d.key, "A")) do
++					local why
++					if D.QuestFor then local who; who, why = D.QuestFor(q) end
++					if not why and open(q.id) then
++						push(q.id, true)
++						for _, pre in ipairs(q.chain or NONE) do push(pre, true) end
++					end
++				end
++			end
++		end
++	end
++	while queue[head] and head <= 2048 do
++		local q = queue[head]; head = head + 1
++		for _, list in ipairs(chain.pres[q] or NONE) do for _, pre in ipairs(list) do push(pre, true) end end
++		local rec = Q.QuestRecord(q)
++		if rec then
++			for _, field in ipairs({ Q.F.PRE, Q.F.PRE_ALL }) do
++				for _, pre in Q.Each(rec[field]) do push(pre, true) end
++			end
++		end
++	end
++	if queue[head] then return {} end -- incomplete traversal proves no pickup useful
++	return needed
++end
++
++function Own.externalTake(goal, source, step, C)
++	local q, level = goal.quest, player.level or 1
++	if missingPre(goal) or unavailable[q] or Own.notListed[q] or Own.goneIn(source, step, goal)
++		or (ns.Party and ns.Party.HoldsQuest(q))
++		or (Own.leftOut[source.id] or NONE)[q] or (tonumber(goal.minLevel) or 0) > level
++		or (tonumber(goal.qlvl) or 0) > level + Own.HERE_ABOVE
++		or (goal.parent and not C.IsOnQuest(goal.parent)) then return false end
++	for _, by in ipairs(goal.closedBy or NONE) do
++		if questDone(by) or C.IsOnQuest(by) then return false end
++	end
++	if goal.profLine or goal.profName then
++		if (C.GetSkillRank(goal.profLine or goal.profName) or 0) < (goal.profRank or 1) then return false end
++	end
++	return true
++end
++
++-- Keep materialized source steps stable while their rows can own the arrow.
++-- On leaving the zone drop only deferred guides this lookup opened itself.
++Own.fieldLoaded = {}
++function Own.releaseFields()
++	local tabs = Engine.TabIds()
++	for id in pairs(Own.fieldLoaded) do
++		if not tabs[id] then Guides.Release(id) end
++		Own.fieldLoaded[id] = nil
++	end
++end
++
++function Own.externalWork(list, n, pc, live)
++	local C, state = Compat(), ns.CharState()
++	local map = pc and C.GetPlayerMapPosition()
++	if map ~= Own.fieldMap then
++		Own.releaseFields()
++		Own.fieldMap = map
++	end
++	if not map or player.faction ~= "Alliance" or Guides.OtherFaction(guide, player) then return n end
++	local maps = Own.allianceFields()
++	local zone = C.GetUnitZone("player")
++	local shown, taking = Own.hereShown(), {}
++	for _, other in ipairs(guide.steps[live].goals) do
++		local q = other.quest
++		if q and other.t == "accept" then taking[q] = true end
++		if q and (Own.HERE_VERBS[other.t] or other.t == "complete") and goalApplies(other) then
++			if not other.oi then shown[q] = true
++			elseif shown[q] ~= true then
++				shown[q] = shown[q] or {}
++				shown[q][other.oi] = true
++			end
++		end
++	end
++	local Q = ns.QuestDB
++	local takes = Own.hereTurnins and Q and Q.IsLoaded() and Own.logRoom() > 0
++	local mode = ns.Get("behavior.whileHereCrossPickups")
++	if mode == "off" then takes = false end
++	local needed = takes and mode ~= "all" and Own.externalNeeds(live)
++	local ctx = takes and Q.PlayerContext(player, Own.questCtx)
++	local opts = takes and { levelAbove = Own.HERE_ABOVE, lowLevel = mode ~= "all", skillRank = function(line) return C.GetSkillRank(line) or 0 end }
++	local function add(bucket)
++		for _, ref in ipairs(bucket or NONE) do
++			local q, record = ref.q, ref.record
++			local eligible = ref.id ~= guide.id and not record.restricted and not Own.questSkipped(q)
++				and not (state.feedSkips or NONE)[q] and not state.pinnedQuests[q]
++			if eligible and ref.take then
++				eligible = takes and (not needed or needed[q]) and not taking[q] and not record.abandoned and not Q.TimeLimit(q)
++					and Q.CheckAvailable(q, ctx, questDone, C.IsOnQuest, opts)
++			elseif eligible then
++				eligible = shown[q] ~= true and C.IsOnQuest(q) and not C.IsQuestFailed(q)
++					and not C.IsQuestReadyForTurnIn(q) and not questDone(q)
++			end
++			if eligible then
++				local source = Guides.Get(ref.id)
++				if not rawget(source, "steps") then Own.fieldLoaded[ref.id] = true end
++				local step = source.steps[ref.s]
++				local goal = step and step.goals[ref.g]
++				local skips, ticks = state.skipped[ref.id] or NONE, state.manual[ref.id] or NONE
++				local key = Own.key(ref.s, ref.g)
++				if goal and goal.quest == q and not skips[ref.s] and not skips[key] and not ticks[key]
++					and Guides.Matches(step.only, player) and Guides.Matches(goal.only, player)
++					and Own.externalStepOk(step, (state.when[ref.id] or NONE)[ref.s]) and goalWorld(goal) == pc then
++					local left, kind
++					if ref.take then
++						if Own.externalTake(goal, source, ref.s, C) then kind, left = "take", 0 end
++					elseif not (shown[q] and (not goal.oi or shown[q][goal.oi]))
++						and not (goal.t == "complete" and record.worked) and Own.hereLevelOk(goal, Own.hereTop)
++						and (goal.t ~= "use" or not goal.item or C.GetItemCount(goal.item) > 0)
++						and (goal.t ~= "interact" or Own.hereCarries(q, record.uses or NONE))
++						and not Own.hereAfterOwn(ref.s, ref.g, q, step) then
++						local done, cur, max = goalDone(Own.ALLIANCE_STEP, ref.serial, goal)
++						left = (max or goal.count or 1) - (cur or 0)
++						if not done and left > 0 then kind = "work" end
++					end
++					if kind then
++						n = n + 1
++						list[n] = { s = Own.ALLIANCE_STEP, g = ref.serial, source = source, sourceStep = ref.s,
++							goal = goal, kind = kind, left = left, places = goal.spots and #goal.spots or 1,
++							npcs = kind == "work" and Own.hereNpcsOf(goal), near = false, seen = false, spot = false,
++							d = false, pick = 0, budget = Own.hereSeconds, detour = 0, town = false,
++							on = false, since = 0, yards = 0, serial = 0, view = false }
++					end
++				end
++			end
++		end
++	end
++	add(maps[map])
++	if zone and zone ~= map then add(maps[zone]) end
++	return n
++end
++
++function Own.externalStepOk(step, latched)
++	for _, p in ipairs(step.when or NONE) do
++		-- An unresolved branch, or a label relative to a route the player has
++		-- never followed, cannot establish that this step is open.
++		if p.k == "group" or p.k == "dungeon" then
++			if p.k == "group" and Own.groupAnswer(p.q) == nil then return false end
++			if p.k == "dungeon" and Own.dungeonAnswer(p.map) == nil then return false end
++			if not Own.predicateHolds(p) then return false end
++		elseif not latched and (p.k == "done" or not Own.predicateHolds(p)) then return false end
++	end
++	return true
++end
++
++for _, event in ipairs({ "GUIDE_REGISTERED", "GUIDES_REGISTERED", "PACKS_CHANGED", "CODEX_LOADED", "QUESTDB_LOADED", "DUNGEON_ANSWERED" }) do
++	ns.On(event, function()
++		if Own.fieldIndex then
++			Own.fieldIndex, Own.hereDirty = nil, true
++			requestUpdate()
++		end
++	end)
++end
++
+ -- Build the candidates (Own.hereAll[1..hereAllN], route order) for the
+ -- active tab's live step, from every later step's goals of the loaded guide
+ -- on the player's continent (any zone of it: the poll measures them in world
+@@ -15138,6 +15407,8 @@
+ 		if fresh then Own.doneMemo = nil end
+ 		if not ok then error(got, 0) end
+ 		n = got
++	elseif next(Own.fieldLoaded) then
++		Own.releaseFields()
+ 	end
+ 	Own.hereAllN = n
+ 	-- The poll measures them all, or the nearest HERE_MAX (picked at its next
+@@ -15204,7 +15475,7 @@
+ function Own.hereCollect(list, live, pc)
+ 	local n = 0
+ 	if not player then refreshPlayer() end
+-	Own.hereTop = (player.level or 1) + Own.HERE_MOBS_ABOVE
++	Own.hereTop = (player.level or 1) + Spots.mobLevels()
+ 	Own.hereRadius = tonumber(ns.Get("behavior.whileHereRadius")) or 180
+ 	Own.hereTurnins = ns.Get("behavior.whileHereTurnins") and true or false
+ 	Own.hereSeconds = tonumber(ns.Get("behavior.whileHereTurninSeconds")) or 20
+@@ -15310,6 +15581,7 @@
+ 			end
+ 		end
+ 	end
++	n = Own.externalWork(list, n, pc, live)
+ 	-- One line per objective, hand-in and pick-up (Own.hereGroups).
+ 	n = Own.hereGroups(list, n)
+ 	-- Finished quests no step ahead hands in, at their ender on this map.
+@@ -15445,7 +15717,7 @@
+ 		if led then
+ 			best, e.spot = Spots.dist(goal, led, c, px, py), led
+ 		elseif spots then
+-			local top, lvl = Own.hereTop, goal.lvl
++			local top, lvl = (goal.group or goal.escort or goal.limit) and (player.level or 1) + Spots.ABOVE or Own.hereTop, goal.lvl
+ 			for i = 1, #spots do
+ 				local s = spots[i]
+ 				local l = s.lvl or lvl
+@@ -15989,6 +16261,11 @@
+ 			v.hereSub = L["Kept for %s"]:format(kept)
+ 		elseif kept then
+ 			v.keptFor = kept
++		end
++		if e.source then
++			v.sourceGuide, v.sourceStep = e.source.id, e.sourceStep
++			v.hereSub = L["%s, step %d"]:format(e.source.title or e.source.id, Engine.StepNumberOf(e.source, e.sourceStep))
++			v.hereTip = v.hereSub
+ 		end
+ 		local text
+ 		if e.kind == "turnin" then
+@@ -16204,6 +16481,17 @@
+ -- zone (which also ends the zone stay: dismissed lines may come back), the
+ -- settings.
+ function Own.hereChanged() Own.hereDirty = true end
++ns.On("QUESTDB_LOADED", Own.hereChanged)
++-- Entering a cave or town can change the player's best map without a new
++-- zone event. Only rebuild if the map actually changed.
++for _, event in ipairs({ "ZONE_CHANGED", "ZONE_CHANGED_INDOORS" }) do
++	ns.RegisterEvent(event, function()
++		if Own.fieldIndex and Compat().GetPlayerMapPosition() ~= Own.fieldMap then
++			Own.hereDirty = true
++			requestUpdate()
++		end
++	end)
++end
+ for _, event in ipairs({ "QUEST_ACCEPTED", "QUEST_REMOVED", "QUEST_TURNED_IN", "QUEST_LOG_UPDATE", "UNIT_QUEST_LOG_CHANGED", "PLAYER_LEVEL_UP", "BAG_UPDATE_DELAYED" }) do
+ 	ns.RegisterEvent(event, Own.hereChanged)
+ end
+@@ -16235,7 +16523,8 @@
+ ns.On("SETTING_CHANGED", function(path)
+ 	if type(path) ~= "string" then return end
+ 	local all = path == "" or path == "behavior"
+-	if all or path == "behavior.groupQuests" or path:sub(1, 18) == "behavior.whileHere" then
++	if all or path == "behavior.groupQuests" or path:sub(1, 18) == "behavior.whileHere" or path == "behavior.dungeons"
++		or path == "dungeons" or path == "dungeons.enabled" or path == "dungeons.routePreparation" then
+ 		Own.hereDirty = true
+ 		-- A hand-in turned away for its detour is weighed again at the new seconds.
+ 		if all or path == "behavior.whileHereTurninSeconds" then
+@@ -17078,6 +17367,12 @@
+ -- `step` and `index`): a guide goal, or a pinned quest's built one.
+ function Own.alongGoal(s, g)
+ 	if not guide then return nil end
++	if s == Own.ALLIANCE_STEP then
++		for _, e in ipairs(Own.hereAll) do
++			if e.s == s and e.g == g then return e.goal end
++		end
++		return nil
++	end
+ 	if s == Own.PIN_STEP then
+ 		local q = math.floor(g / 100)
+ 		local built = Own.pinBuilt[q]
+@@ -17783,12 +18078,13 @@
+ -- for no quest id.
+ function Engine.SkipQuest(questID, on)
+ 	if type(questID) ~= "number" then return false end
++	if on == false and ns.DungeonXP then ns.DungeonXP.RestoreQuest(questID) end
+ 	local st = ns.CharState()
+ 	if type(st.skippedQuests) ~= "table" then st.skippedQuests = {} end
+ 	st.skippedQuests[questID] = on ~= false or nil
+ 	if not next(st.skippedQuests) then st.skippedQuests = nil end
+ 	refreshPlayer()
+-	placing = nil
++	placing, Own.hereDirty = nil, true
+ 	evaluate()
+ 	-- PLAYER_SKIPPED_QUEST(questID, title): the guide window offers the undo.
+ 	if on ~= false then
+@@ -18226,6 +18522,10 @@
+ end
+ -- The quest database says which quest collects count the bags (Own.bagCollect).
+ ns.On("QUESTDB_LOADED", onUpdateEvent)
++ns.On("DUNGEON_XP_CHANGED", function()
++	placing, Own.hereDirty = nil, true
++	requestUpdate()
++end)
+ -- The Hearthstone's cooldown started, ended or the bind moved (QoL/Hearth.lua).
+ ns.On("QOL_HEARTH_CHANGED", onUpdateEvent)
+ ns.On("TIMED_PULL", onUpdateEvent) -- a timed hand-in pulled forward or let go (Own.timedAim)
+@@ -18243,7 +18543,8 @@
+ -- answer for every dungeon (behavior.dungeons, Own.dungeonAnswer; a profile
+ -- switch changes every setting) counts the step numbers afresh too.
+ ns.On("SETTING_CHANGED", function(path)
+-	if path == "behavior.dungeons" or path == "behavior" or path == nil or path == "" then
++	if path == "behavior.dungeons" or path == "behavior" or path == "dungeons" or path == "dungeons.enabled"
++		or path == "dungeons.routePreparation" or path == nil or path == "" then
+ 		Own.dungeonGen = Own.dungeonGen + 1
+ 		requestUpdate()
+ 	end
+@@ -18801,7 +19102,10 @@
+ 		local e = Own.hereOn[i]
+ 		local goal = e.goal
+ 		if e.kind == kind and goal.quest == questID
+-			and (e.s == Own.NEXT_STEP or e.s < 1 and Own.openGuidesHandIn(questID)
++			and (e.s == Own.NEXT_STEP or e.s == Own.ALLIANCE_STEP and kind == "take" and e.source
++				and Own.externalStepOk(e.source.steps[e.sourceStep], (ns.CharState().when[e.source.id] or NONE)[e.sourceStep])
++				and Own.externalTake(goal, e.source, e.sourceStep, Compat())
++				or e.s < 1 and Own.openGuidesHandIn(questID)
+ 				or e.s >= 1 and Own.groupPending(guide.steps[e.s]) ~= questID and not Own.dungeonPending(guide.steps[e.s]))
+ 			and (kind ~= "take" or goal.npc == npc or goal.object == npc) then return true end
+ 	end
+--- a/Polestar/Core/Guides.lua
++++ b/Polestar/Core/Guides.lua
+@@ -1167,6 +1167,7 @@
+ 	end
+ 	h.stepCount = deferred and def.stepCount or #def.steps
+ 	headers[id] = h
++	if ns.IsLoggedIn() then ns.Fire("GUIDE_REGISTERED", id) end
+ 	return true
+ end
+ 
+@@ -1767,6 +1768,7 @@
+ 	if not (guides[id] and type(g2) == "table" and g2.id == id and type(g2.steps) == "table") then return false end
+ 	guides[id] = g2
+ 	if headers[id] then headers[id].stepCount = #g2.steps end
++	if ns.IsLoggedIn() then ns.Fire("GUIDE_REGISTERED", id) end
+ 	return true
+ end
+ 
+--- a/Polestar/Core/Init.lua
++++ b/Polestar/Core/Init.lua
+@@ -22,12 +22,10 @@
+ ns.routesBeta = false
+ -- Dungeons in the leveling routes (`when dungeon` steps, the
+ -- behavior.dungeons setting "Dungeons in my route", the per-character answers
+--- in CharState().dungeons): built, held back for a later release. While
+--- false, the engine reads every dungeon as Skip whatever the saved answers
+--- say (Engine's Own.dungeonAnswer: the solo route, step for step), the saved
+--- answers stay as they are, and nothing offers the choice: no Options or
+--- Discovery row, no Install question, no guide window banner (each asks
+--- Engine.DungeonRouteOn, or Engine.GuideDungeons, which then lists none).
++-- in CharState().dungeons): the global rollout remains held back. Alliance
++-- characters can separately enable on-way preparation through
++-- dungeons.routePreparation (Engine.DungeonRouteOn). Other characters keep
++-- the solo route while this flag is false, with their saved answers intact.
+ -- The Dungeons hub (its pages, Pick up and Hand in guides, For your level)
+ -- is not part of it. Read at call time: a test turns it on with
+ -- `Polestar.dungeonRoute = true` before login.
+--- a/Polestar/Dungeons/Dungeons.lua
++++ b/Polestar/Dungeons/Dungeons.lua
+@@ -92,7 +92,7 @@
+ local find, lower, format, gsub = string.find, string.lower, string.format, string.gsub
+ local sort, floor = table.sort, math.floor
+ 
+-ns.RegisterDefaults("dungeons", { enabled = true, headsUp = true }) -- headsUp: UI/DungeonToast.lua
++ns.RegisterDefaults("dungeons", { enabled = true, headsUp = true, routePreparation = true }) -- headsUp: UI/DungeonToast.lua
+ 
+ local function enabled() return ns.Get("dungeons.enabled") and true or false end
+ Dungeons.IsEnabled = enabled
+--- a/Polestar/Dungeons/Dungeons.xml
++++ b/Polestar/Dungeons/Dungeons.xml
+@@ -1,9 +1,12 @@
+ <Ui xmlns="http://www.blizzard.com/wow/ui/">
+ 	<Script file="Dungeons.lua"/>
+ 	<Script file="Pickup.lua"/>
++	<Script file="Departure.lua"/>
+ 	<Script file="Mark.lua"/>
+ 	<Script file="Handin.lua"/>
+ 	<Script file="Attune.lua"/>
+ 	<Script file="XP.lua"/>
++	<Script file="RunXP.lua"/>
++	<Script file="XPRouting.lua"/>
+ 	<Script file="Art.lua"/>
+ </Ui>
+--- a/Polestar/Dungeons/Handin.lua
++++ b/Polestar/Dungeons/Handin.lua
+@@ -684,9 +684,10 @@
+ local function pickupDone(key)
+ 	local E, Lk = ns.Engine, LK()
+ 	if not (E and E.GetTabs and Lk.GuideId) then return nil end
+-	local id = Lk.GuideId("pickup", key)
++	local ids = {}
++	for _, kind in ipairs({ "pickup", "prepare", "run" }) do ids[Lk.GuideId(kind, key)] = true end
+ 	for i, t in ipairs(E.GetTabs()) do
+-		if t.guideId == id and (t.complete or t.stepIndex == t.stepCount) then return i, id end
++		if ids[t.guideId] and (t.complete or t.stepIndex == t.stepCount) then return i, t.guideId end
+ 	end
+ 	return nil
+ end
+--- a/Polestar/Dungeons/Pickup.lua
++++ b/Polestar/Dungeons/Pickup.lua
+@@ -1884,9 +1884,16 @@
+ 	return steps, pre
+ end
+ 
+-function Dungeons.PickupGuide(key)
++function Dungeons.PickupGuide(key, selected)
+ 	local plan, err = Dungeons.PickupPlan(key)
+ 	if not plan then return nil, err end
++	if selected then
++		local take = {}
++		for _, t in ipairs(plan.take) do
++			if selected[t.quest.id] then take[#take + 1] = t end
++		end
++		plan.take, plan.waiting = take, {}
++	end
+ 	if #plan.take == 0 then return nil, "nothing" end
+ 	local d = plan.dungeon
+ 	local steps, pre = route(key, plan)
+--- a/Polestar/UI/DungeonToast.lua
++++ b/Polestar/UI/DungeonToast.lua
+@@ -86,7 +86,7 @@
+ 	st.dungeonToastBestAt = true
+ 	local Dg = D()
+ 	for key, v in pairs(st.dungeonToastSeen or {}) do
+-		local best = v == true and Dg.BestAt(key)
++		local best = v == true and not key:find("/", 1, true) and Dg.BestAt(key)
+ 		if best and level < best then st.dungeonToastSeen[key] = "later" end
+ 	end
+ end
+@@ -137,6 +137,30 @@
+ 	return s.unknown == 0 and (s.levels or 0) < MIN_WORTH
+ end
+ 
++-- Remember each phase independently. Moving away from a giver and back
++-- does not re-open a dismissed preparation card.
++local function phaseKey(key, phase)
++	return key .. "/" .. phase
++end
++
++local function routeCandidates(level, mode)
++	local Dg, E = D(), ns.Engine
++	local guide = E and E.GetGuide and E.GetGuide()
++	local target = guide and guide.category == "Leveling" and E.GetWaypoint and E.GetWaypoint()
++	local out, told = {}, seen()
++	for _, d in ipairs(Dg.List()) do
++		local c = Dg.DeparturePlan(d.key, level, target, d)
++		if c and (mode == "any" or not told[phaseKey(c.key, c.phase)]) then out[#out + 1] = c end
++	end
++	sort(out, function(a, b)
++		if a.phase ~= b.phase then return a.phase == "ready" end
++		if a.travel ~= b.travel then return a.travel < b.travel end
++		if a.carried ~= b.carried then return a.carried > b.carried end
++		return a.key < b.key
++	end)
++	return out
++end
++
+ -- The dungeons to tell this character about at `level` (the character's when
+ -- nil), the one that came due last first ("any": told ones too, for the
+ -- command; "turnin": only dungeons whose page has questId): { key, name,
+@@ -149,6 +173,9 @@
+ 	level = level or p.level
+ 	local side = SIDE[p.faction or ""]
+ 	if type(level) ~= "number" or not side then return {} end
++	if side == "A" and Dg.DeparturePlan and ns.Get("dungeons.routePreparation") then
++		return routeCandidates(level, mode)
++	end
+ 	local list = Dg.List()
+ 	if #list > 0 then upgradeSeen(level) end
+ 	local told, out = seen(), {}
+@@ -158,7 +185,7 @@
+ 		-- faction (Dungeons.EnemyCapital: the Ruins of Lordaeron has Alliance quests, but it is the Undercity's).
+ 		local min, max, from = d.minLevel, d.maxLevel, d.floor or d.minLevel
+ 		local best = d.kind == "dungeon" and (mode == "any" or told[d.key] ~= true) and from and level >= from and (not max or level <= max)
+-			and (d.quests[side] or 0) > 0 and not (Dg.EnemyCapital and Dg.EnemyCapital(d.key, side))
++			and (d.quests[side] or 0) > 0 and (not Dg.AutomaticDungeon or Dg.AutomaticDungeon(d, side)) and not (Dg.EnemyCapital and Dg.EnemyCapital(d.key, side))
+ 			and (mode ~= "turnin" or onPage(d.key, questId)) and math.max(Dg.BestAt(d.key) or from, from)
+ 		if best and level >= best and (mode ~= "login" or recent(d, level, best)) then
+ 			local plan = Dg.PickupPlan(d.key, true)
+@@ -193,6 +220,24 @@
+ 	local m = { dungeon = c.key, art = Dg.Art and Dg.Art(c.key), icon = Theme.Media("icon-dungeon"), iconColor = "dungeon", titleColor = "text" }
+ 	m.head = format(L["LEVEL %d · DUNGEON"], c.level)
+ 	m.facts = format(L["Level %d · Dungeon"], c.level)
++	if c.phase then
++		m.seenKey = phaseKey(c.key, c.phase)
++		m.title = c.phase == "ready" and format(L["Ready to leave for %s"], c.name) or format(L["Prepare for %s"], c.name)
++		m.giver = format(L["Quest log: %d · Nearby pickups: %d · Other pickups: %d"], c.carried, c.take, c.remote)
++		if c.waiting and c.waiting > 0 then m.giver = m.giver .. format(L[" · Available later: %d"], c.waiting) end
++		m.act = { label = c.phase == "ready" and L["Start dungeon guide"] or L["Pick up nearby quests"], run = function()
++			local gid, why
++			if c.phase == "ready" then gid, why = Dg.ConfirmRun(c.key) else gid, why = Dg.PrepareRun(c.key, c.selected) end
++			if gid then ns.Set("ui.shown", true); CT().Hide()
++			elseif why == "tabs" then ns.Print(L["Six tabs is the limit. Close one to open another."])
++			else ns.Print(format(L["No guide could be made for this (%s)."], tostring(why))) end
++			return gid, why
++		end }
++		m.more = { label = L["Open in Dungeons"], run = function() return DT.SeePage(c.key) end }
++		m.off = { label = L["Skip this dungeon"], run = function() ns.Engine.ChooseDungeon(c.map, false) end }
++		m.later = { label = L["Later"] }
++		return m
++	end
+ 	m.title = format(L["%s is open to you"], c.name)
+ 	local quests = c.take == 1 and L["1 quest to pick up"] or format(L["%d quests to pick up"], c.take)
+ 	local range = UI.LevelRange and UI.LevelRange(c.minLevel, c.maxLevel)
+@@ -230,7 +275,7 @@
+ 	w:HookScript("OnShow", function()
+ 		local T = CT()
+ 		local m = T and T.current
+-		if m and m.dungeon and T.frame and T.frame:IsShown() then seen()[m.dungeon] = true end
++		if m and m.dungeon and T.frame and T.frame:IsShown() then seen()[m.seenKey or m.dungeon] = true end
+ 	end)
+ end
+ 
+@@ -240,7 +285,7 @@
+ 	if not (c and T and T.ShowCard) then return false end
+ 	local shown = T.ShowCard(DT.Model(c))
+ 	if shown then
+-		seen()[c.key] = true
++		seen()[c.phase and phaseKey(c.key, c.phase) or c.key] = true
+ 	elseif T.current and T.current.dungeon == c.key then
+ 		toldWhenShown()
+ 	end
+@@ -250,7 +295,7 @@
+ -- A dungeon card dismissed (Later, the close button, one of its buttons)
+ -- counts as told; with Later below best-at, only until best-at ("later").
+ ns.On("HEADS_UP_HIDDEN", function(m)
+-	if type(m) == "table" and m.dungeon then seen()[m.dungeon] = m.backAtBest and "later" or true end
++	if type(m) == "table" and m.dungeon then seen()[m.seenKey or m.dungeon] = m.backAtBest and "later" or true end
+ end)
+ 
+ -- "Open in Dungeons": the dungeon's page in the hub, where its quests,
+@@ -293,7 +338,7 @@
+ 
+ -- Modes that never load the Codex (DT.Check): its 7 MB load at every login
+ -- or at the first hand-in would cost every character, whatever its level.
+-local NO_LOAD = { login = true, turnin = true }
++local NO_LOAD = { login = true, turnin = true, route = true }
+ 
+ local function codexLoaded()
+ 	local X = ns.Codex
+@@ -302,6 +347,7 @@
+ 
+ function DT.Check(level, mode, questId)
+ 	if not on() then return false end
++	if mode == "route" and (not ns.Get("dungeons.routePreparation") or player().faction ~= "Alliance") then return false end
+ 	if NO_LOAD[mode] and not codexLoaded() then return false end
+ 	local C, T = ns.Compat, CT()
+ 	if (C.InCombat and C.InCombat()) or (T and T.current) then
+@@ -477,6 +523,16 @@
+ function DT.GrindPick(level, side, spot, note)
+ 	local Dg = D()
+ 	if type(level) ~= "number" or not side or not (on() and codexLoaded() and Dg.List and Dg.BestAt) then return nil end
++	if side == "A" and Dg.DeparturePlan and ns.Get("dungeons.routePreparation") then
++		if ns.Compat.InCombat() then return nil end
++		-- Grind advice and the card use the same bounds and ranking. Include
++		-- previously shown cards because the line stays with the grind step.
++		local pick = routeCandidates(level, "any")[1]
++		if not pick then return nil end
++		pick.text = pick.phase == "ready" and format(L["Ready to leave for %s"], pick.name)
++			or format(L["Prepare for %s · Nearby pickups: %d"], pick.name, pick.take)
++		return pick
++	end
+ 	local here = continent(spot and spot.map)
+ 	local wc, wx, wy = world(spot)
+ 	local list = {}
+@@ -484,6 +540,7 @@
+ 		local from, top = d.floor or d.minLevel, d.maxLevel or d.minLevel
+ 		local q = d.quests
+ 		if d.kind == "dungeon" and from and level >= from and level <= top
++			and (not Dg.AutomaticDungeon or Dg.AutomaticDungeon(d, side))
+ 			and ((q[side] or 0) > 0 or ((q.A or 0) == 0 and (q.H or 0) == 0))
+ 			and not (Dg.EnemyCapital and Dg.EnemyCapital(d.key, side)) then
+ 			local best = math.max(Dg.BestAt(d.key) or from, from)
+@@ -623,6 +680,22 @@
+ 	if id then ns.After(DELAY, function() checkSoon(nil, "turnin", id) end) end
+ end)
+ 
++-- The journal can update repeatedly for one accept. Sample the settled
++-- log once, and never load the Codex just because the guide moved.
++local scheduled
++local function routeChanged()
++	if scheduled or not on() or not ns.Get("dungeons.routePreparation") or not codexLoaded() or player().faction ~= "Alliance" then return end
++	scheduled = true
++	ns.After(DELAY, function()
++		scheduled = false
++		DT.Check(nil, "route")
++	end)
++end
++ns.RegisterEvent("QUEST_ACCEPTED", routeChanged)
++ns.RegisterEvent("QUEST_REMOVED", routeChanged)
++ns.RegisterEvent("ZONE_CHANGED_NEW_AREA", routeChanged)
++ns.On("STEP_CHANGED", routeChanged)
++
+ ns.RegisterEvent("PLAYER_REGEN_ENABLED", retry)
+ ns.On("HEADS_UP_HIDDEN", retry)
+ 
+--- a/Polestar/UI/GuideFrame.lua
++++ b/Polestar/UI/GuideFrame.lua
+@@ -1906,7 +1906,8 @@
+ 	-- the dungeon's key | nil.
+ 	local function pickupKey(guide)
+ 		local lk, Dg = guide and guide.lookup, ns.Dungeons
+-		if not (lk and lk.kind == "pickup" and Dg and Dg.HandinPlan and UI.DungeonsSection) then return nil end
++		if not (lk and (lk.kind == "pickup" or lk.kind == "prepare" or lk.kind == "run")
++			and Dg and Dg.HandinPlan and UI.DungeonsSection) then return nil end
+ 		local plan = Dg.HandinPlan(lk.id)
+ 		if not plan or #plan.hand + #plan.unfinished + #plan.inside + #plan.unplaced == 0 then return nil end
+ 		return lk.id
+--- a/Polestar/UI/GuideFrameBanner.lua
++++ b/Polestar/UI/GuideFrameBanner.lua
+@@ -155,6 +155,8 @@
+ 		local view = GF.View()
+ 		local E = Engine()
+ 		local g = E and E.GetGuide and E.GetGuide()
++		local dungeonRoute = ns.dungeonRoute
++		if E and E.DungeonRouteOn then dungeonRoute = E.DungeonRouteOn() end
+ 		-- On the way to a nearby service, a dungeon or a trainer (Nav.StartTrip),
+ 		-- or to a point of the player's own: the way back first.
+ 		local t = navTrip()
+@@ -185,10 +187,10 @@
+ 		if gq then return "group", { quest = gq, title = gtitle, escort = ginfo and ginfo.escort or nil, note = ginfo and ginfo.text or nil } end
+ 		-- A dungeon in the route not answered yet (Engine.DungeonQuestion): the guide waits and asks.
+ 		-- None of the dungeon notices while dungeons in the route are held back (ns.dungeonRoute).
+-		local dq = ns.dungeonRoute and E and E.DungeonQuestion and E.DungeonQuestion()
++		local dq = dungeonRoute and E and E.DungeonQuestion and E.DungeonQuestion()
+ 		if dq then return "dungeon", dq end
+ 		-- After "No group? Skip it": the quests kept in the log, until closed.
+-		if ns.dungeonRoute and notices.dungeonKept then return "dungeonKept", notices.dungeonKept end
++		if dungeonRoute and notices.dungeonKept then return "dungeonKept", notices.dungeonKept end
+ 		local k = notices.stepSkip
+ 		if k and g ~= nil and g.id == k.guideId and (not view or view.index ~= k.step) then return "stepSkip", k end
+ 		local s = notices.skipped
+@@ -196,10 +198,10 @@
+ 		local a = E and awayNotice(E, g)
+ 		if a then return "away", a end
+ 		-- At a chosen dungeon's run, until inside: "No group? Skip it"; a few steps before it: start looking for a group.
+-		local dr = ns.dungeonRoute and E and E.DungeonRun and E.DungeonRun()
++		local dr = dungeonRoute and E and E.DungeonRun and E.DungeonRun()
+ 		local C = ns.Compat
+ 		if dr and not (C and C.IsInInstance and C.IsInInstance()) then return "dungeonRun", dr end
+-		local ds = ns.dungeonRoute and E and E.DungeonSoon and E.DungeonSoon()
++		local ds = dungeonRoute and E and E.DungeonSoon and E.DungeonSoon()
+ 		if ds and notices.soonSeen ~= ds.map then return "dungeonSoon", ds end
+ 		-- The live step's accepts would not fit in the quest log (Core/RoutePlan.lua).
+ 		local lo = g ~= nil and view and E.GetLiveStep and view.index == E.GetLiveStep() and ns.RoutePlan and ns.RoutePlan.LogOverflow()
+@@ -496,8 +498,8 @@
+ 		elseif kind == "dungeonSoon" then
+ 			-- A chosen dungeon's run a few steps ahead (Engine.DungeonSoon): time to find a group.
+ 			banner.Icon:SetTexture(Theme.Media("icon-dungeon"))
+-			banner.Text:SetText(n.steps == 1 and string.format(L["%s next: start looking for a group."], n.name or "")
+-				or string.format(L["%s in %d steps: start looking for a group."], n.name or "", n.steps or 0))
++			banner.Text:SetText(n.steps == 1 and string.format(L["Dungeon departure point next: %s."], n.name or "")
++				or string.format(L["Dungeon departure point in %d steps: %s."], n.steps or 0, n.name or ""))
+ 			banner.Jump:Hide()
+ 			banner.Close:Show()
+ 			local h = floor(9 + banner.Text:GetStringHeight() + 9 + 0.5)
+@@ -576,11 +578,16 @@
+ 			placeLink(banner.Later, L["Skip it"], w + 10, -4)
+ 			banner.Close:Hide()
+ 		elseif kind == "dungeonRun" then
+-			-- At a chosen dungeon's run, outside: no group found, the solo route goes on.
++			-- The route's departure point: review readiness without assuming a run.
+ 			banner.Icon:SetTexture(Theme.Media("icon-dungeon"))
+-			banner.Text:SetText(string.format(L["%s: a group of five runs it in about an hour."], n.name or "") .. "\n"
+-				.. L["No group? Skip it: the guide goes on with the solo route, and its quests stay in your log."])
+-			placeLink(banner.Jump, L["No group? Skip it"], 0, -4)
++			local D = ns.Dungeons
++			local key = D and D.ForMap and D.ForMap(n.map)
++			local plan = key and D.DeparturePlan and D.DeparturePlan(key)
++			local ready = plan and plan.phase == "ready"
++			banner.Text:SetText(string.format(ready and L["Ready to depart: %s."] or L["Dungeon departure point: %s."], n.name or "") .. "\n"
++				.. L["Review your quests or start the dungeon guide. Skipping this run keeps its quests in your log."])
++			local w = placeLink(banner.Jump, plan and plan.phase == "prepare" and L["Prepare quests"] or ready and L["Start dungeon guide"] or L["Review dungeon"], 0, -4)
++			placeLink(banner.Later, L["Skip this run"], w + 10, -4)
+ 			banner.Close:Hide()
+ 		elseif kind == "stepSkip" then
+ 			banner.Icon:SetTexture(Theme.Media("skip"))
+@@ -846,9 +853,12 @@
+ 		elseif kind == "dungeon" then
+ 			if E and E.ChooseDungeon then E.ChooseDungeon(n.map, true) end
+ 		elseif kind == "dungeonRun" then
+-			-- The quests it keeps in the log are named once, until closed.
+-			local kept = E and E.SkipDungeon and E.SkipDungeon(n.map)
+-			if kept and #kept > 0 then notices.dungeonKept = { map = n.map, titles = kept } end
++			local D = ns.Dungeons
++			local key = D and D.ForMap and D.ForMap(n.map)
++			local plan = key and D.DeparturePlan and D.DeparturePlan(key)
++			if plan and plan.phase == "prepare" and D.PrepareRun then D.PrepareRun(key, plan.selected)
++			elseif plan and plan.phase == "ready" and D.ConfirmRun then D.ConfirmRun(key)
++			elseif key and D.Open then D.Open(key) end
+ 		elseif kind == "stepSkip" then
+ 			notices.stepSkip = nil
+ 			if E and E.Unskip then E.Unskip(n.step) end
+@@ -929,6 +939,10 @@
+ 			GF.Layout()
+ 		elseif kind == "dungeon" then
+ 			if E and E.ChooseDungeon then E.ChooseDungeon(n.map, false) end
++			GF.Layout()
++		elseif kind == "dungeonRun" then
++			local kept = E and E.SkipDungeon and E.SkipDungeon(n.map)
++			if kept and #kept > 0 then notices.dungeonKept = { map = n.map, titles = kept } end
+ 			GF.Layout()
+ 		elseif kind == "lost" then
+ 			if E and E.AnswerLost then E.AnswerLost(n.quest, "skip") end
+--- a/Polestar_Options/Dungeons/Options.lua
++++ b/Polestar_Options/Dungeons/Options.lua
+@@ -18,6 +18,8 @@
+ 	toggle = { kind = "toggle", key = "dungeons.enabled", label = JOURNAL,
+ 		help = L["A page per dungeon and raid: every quest with where to get it, its chain and rewards, the bosses and the entrance."] },
+ 	controls = {
++		{ kind = "toggle", key = "dungeons.routePreparation", label = L["Prepare for dungeons while leveling (Alliance)"],
++			help = L["Suggest dungeon quests near your leveling route and offer the entrance guide when you carry quests for the run. Dungeons set to Skip stay off your route."] },
+ 		{ kind = "toggle", key = "dungeons.headsUp", label = L["Tell me when a dungeon opens up"], disabled = function() return not ns.Get("dungeons.enabled") end,
+ 			search = "dungeon, heads up, notification, card",
+ 			help = L["When a level-up opens a dungeon's quests to this character, a card on the guide window says so, once per dungeon, with a button that picks up its quests in a new tab. On a step that grinds to a level, a line under it names a dungeon at your level and its quests."] },
+@@ -52,13 +54,13 @@
+ local HELP = L["Run it: the leveling guide picks up its quests on the way and takes you to the door. Skip it: the guide keeps to the solo route. As for all dungeons: Guide, Automation, Dungeons in my route answers."]
+ local rowFor = {} -- map -> true once its row is registered
+ local function routeRows()
+-	if not ns.dungeonRoute then return end
+ 	local E = ns.Engine
++	if not (E and E.DungeonRouteOn and E.DungeonRouteOn()) then return end
+ 	local have = E and E.GuideDungeons and E.GuideDungeons() or {}
+ 	local controls = {}
+ 	for _, d in ipairs(ROUTE) do
+ 		local map, name = d[1], d[2]
+-		if have[map] and not rowFor[map] then
++		if (have[map] or (ns.CharState().dungeons or {})[map] ~= nil) and not rowFor[map] then
+ 			rowFor[map] = true
+ 			controls[#controls + 1] = { kind = "dropdown", help = HELP, choices = CHOICES,
+ 				label = function() return ns.Names and ns.Names.Instance and ns.Names.Instance(map) or name end,
+@@ -73,6 +75,7 @@
+ 	local done, why = ns.RegisterOptions({ page = L["Discovery"], tab = L["Dungeons"], section = L["Dungeons in leveling guides"], controls = controls })
+ 	if not done and geterrorhandler then geterrorhandler()(why) end
+ end
++ns.On("DUNGEON_ANSWERED", routeRows)
+ ns.OnLogin(routeRows)
+ ns.On("GUIDES_REGISTERED", function() if ns.IsLoggedIn() then routeRows() end end)
+ 
+--- a/Polestar_Options/UI/Options.lua
++++ b/Polestar_Options/UI/Options.lua
+@@ -304,6 +304,13 @@
+ 		{ kind = "slider", key = "behavior.whileHereRadius", label = L["How close"], min = 60, max = 400, step = 10,
+ 			format = function(v) return ns.FormatDistance(v) end,
+ 			help = L["How near the middle of its spawn area you must be for a suggestion to show. It goes again a little further out."],
++			disabled = function() return not ns.Get("behavior.whileHere") end },
++		{ kind = "slider", key = "behavior.whileHereMobLevels", label = L["Normal mob levels above yours"], min = 0, max = 3, step = 1,
++			help = L["Sets the highest normal mob level for nearby objectives and automatic camp selection."] },
++		{ kind = "dropdown", key = "behavior.whileHereCrossPickups", label = L["Cross-guide quest pickups"],
++			help = L["Chains and dungeon lead-ups: only known prerequisites for relevant quests on your route or eligible dungeons. All eligible nearby quests also includes unrelated quests. Off disables extra cross-guide pickups; objectives for quests already in your log remain available."],
++			choices = { { value = "chains", label = L["Chains and dungeon lead-ups"] }, { value = "all", label = L["All eligible nearby quests"] }, { value = "off", label = L["Off"] } },
++			search = "cross guide, chain, dungeon prerequisite, low level, green, unrelated, pickup",
+ 			disabled = function() return not ns.Get("behavior.whileHere") end },
+ 		{ kind = "toggle", key = "behavior.whileHereTurnins", label = L["Include nearby hand-ins"],
+ 			help = L["Also a quest ready to hand in whose NPC is a little out of your way, when the guide hands it in later."],
+@@ -431,10 +438,10 @@
+ 		-- character has not answered one by one (Discovery > Dungeons, the guide window's question).
+ 		-- Not shown while dungeons in the route are held back (ns.dungeonRoute: GuideDungeons lists none).
+ 		{ kind = "dropdown", key = "behavior.dungeons", label = L["Dungeons in my route"], new = "0.4.0",
+-			help = L["Leveling guides can take you through the dungeons on your way, for a group of five: they pick up the quests on stops they make anyway, send you to the door at the right level and hand the quests in after. Skip them: the solo route. Ask me: the guide asks at each dungeon. Discovery, Dungeons changes one."],
+-			choices = { { value = "skip", label = L["Skip them"] }, { value = "ask", label = L["Ask me"] }, { value = "run", label = L["Run them"] } },
++			help = L["Prepare along the way: Alliance guides collect convenient dungeon quests and offer a departure point. Skip them keeps the outdoor route. Ask me asks before preparing each dungeon. Discovery, Dungeons changes one."],
++			choices = { { value = "prepare", label = L["Prepare along the way"] }, { value = "skip", label = L["Skip them"] }, { value = "ask", label = L["Ask me"] }, { value = "run", label = L["Run them"] } },
+ 			search = "dungeon, dungeons, instance, group, run, deadmines, wailing caverns, zul'farrak, blackrock depths",
+-			needs = function() local E = ns.Engine; return ns.dungeonRoute and E and E.GuideDungeons and next(E.GuideDungeons()) ~= nil end },
++			needs = function() local E = ns.Engine; return E and E.DungeonRouteOn and E.DungeonRouteOn() and E.GuideDungeons and next(E.GuideDungeons()) ~= nil end },
+ 	} },
+ 	-- Gather, buy or mix (Core/Materials.lua, UI/Materials.lua): a profession guide's materials. Each guide's own
+ 	-- answer is the player's, per character (its card, the guide window's menu, the Materials window, which the
+--- /dev/null
++++ b/Polestar/Dungeons/Departure.lua
+@@ -0,0 +1,126 @@
++-- Alliance leveling suggestions use the journal and pickup planner. A missing
++-- optional quest away from the route does not delay a run with carried quests.
++local _, ns = ...
++local D, L = ns.Dungeons, ns.L
++local NEAR, DETOUR, AHEAD = 120, 75, 480 -- travel seconds
++
++local function placed(p)
++	return p and p.map and p.x and p.y
++end
++
++function D.AutomaticDungeon(d, side)
++	if D.EnemyCapital(d.key, side) or (side=="A" and (d.map==2999 or d.key=="ruins-of-lordaeron")) then return false end
++	if side=="A" and (d.map==43 or d.key=="wailing-caverns") then
++		return (ns.CharState().dungeons or {})[d.map]==true
++	end
++	return true
++end
++
++local function entranceGuide(key)
++	if not D.IsEnabled() then return nil, "off" end
++	local d = D.Get(key)
++	local e = d and d.entrance
++	if not (d and d.kind == "dungeon" and placed(e)) then return nil, "missing" end
++	local p = ns.Lookup.PlayerInfo()
++	local level, floor = p.level or 0, d.minLevel or 0
++	if floor<=0 then return nil,"level" end
++	if D.EnemyCapital(key, p.code) then return nil, "faction" end
++	if level < floor then return nil, "level" end
++	return { title = string.format(L["Run %s"], d.name), dungeon = key, steps = {
++		{ title = d.name, note = L["After the run, choose Hand in the quests here or on the dungeon's page. Your outdoor guide stays in its tab."],
++			goals = { { t = "goto", text = d.name, map = e.map, x = e.x, y = e.y, f = e.f == "e" and "e" or nil, entrance = true } } },
++	} }
++end
++
++function D.DeparturePlan(key, level, target, summary)
++	if ns.Compat.IsInInstance() or ns.Compat.InCombat() then return nil end
++	local d = summary or D.Get(key)
++	if not d or d.kind ~= "dungeon" or not placed(d.entrance) then return nil end
++	local p = ns.Lookup.PlayerInfo()
++	level = level or p.level
++	-- Codex floor is observed typical entry, not a legal minimum or a
++	-- readiness gate. Use the range minimum; quests/travel decide departure.
++	local floor = d.minLevel or 0
++	if p.code ~= "A" or not D.AutomaticDungeon(d, "A") or not level or floor == 0
++		or level < floor or not d.maxLevel or level > d.maxLevel or not d.quests or (d.quests.A or 0) == 0 then return nil end
++	local state = ns.CharState()
++	local answer = state.dungeons and state.dungeons[d.map]
++	if answer == false or (answer ~= true and ns.Get("behavior.dungeons") == "skip") then return nil end
++	for _, a in ipairs(D.Attunements(key, "A")) do
++		if a.need == "each" and not D.AttunementState(a).done then return nil end
++	end
++	local here = ns.PlayerPoint()
++	if not placed(here) then return nil end
++	-- Legal availability, not the old quest-level-minus-one offer heuristic:
++	-- preparation is useful when a route already passes the giver.
++	local plan = D.PickupPlan(key)
++	if not plan then return nil end
++	local distance = ns.TravelCost(here, d.entrance)
++	if not distance then return nil end
++	local toward = placed(target) and ns.TravelCost(here, target)
++	local selected, nearby, carried, remote = {}, 0, 0, 0
++	local saved = state.dungeonPreparation and state.dungeonPreparation[key]
++	local nearest = math.huge
++	for _, q in ipairs(plan.carried) do
++		if not ns.Compat.IsQuestReadyForTurnIn(q.id) and not ns.Compat.IsQuestFailed(q.id) then carried = carried + 1 end
++	end
++	for _, t in ipairs(plan.take) do
++		local g = t.giver
++		local cost = placed(g) and ns.TravelCost(here, g)
++		local localStop = cost and cost <= NEAR
++		if not localStop and cost and cost <= AHEAD and toward and toward < ns.TRAVEL_CROSS_CONTINENT then
++			local onward = ns.TravelCost(g, target)
++			localStop = onward and onward <= toward and cost + onward - toward <= DETOUR
++		end
++		-- An open chain is work beyond a nearby accept. The dungeon page can
++		-- still plan the full chain when the player explicitly chooses it.
++		if t.rec and #(t.pre or {}) == 0 and g and not g.dropBlocked and #(g.dropSteps or {}) == 0 and localStop then
++			selected[t.quest.id] = true
++			nearby = nearby + 1
++			nearest = math.min(nearest, cost)
++		else
++			remote = remote + 1
++		end
++	end
++	local outstanding = false
++	for id in pairs(saved or {}) do
++		if not ns.Compat.IsOnQuest(id) and not ns.Compat.IsQuestCompleted(id) then outstanding = true end
++	end
++	if nearby == 0 and (carried == 0 or outstanding) then return nil end
++	-- Carrying a quest alone is not a reason to interrupt a distant circuit.
++	-- Nearby preparation may happen well before the entrance becomes convenient.
++	if nearby == 0 and distance > AHEAD then return nil end
++	return { key = key, map = d.map, name = d.name, zoneName = d.zoneName, minLevel = d.minLevel,
++		maxLevel = d.maxLevel, level = level, take = nearby, selected = selected, carried = carried,
++		remote = remote, waiting = plan.later, phase = nearby > 0 and "prepare" or "ready",
++		travel = nearby > 0 and nearest or distance }
++end
++
++function D.PrepareRun(key, ids)
++	if type(ids) ~= "table" then return nil, "missing" end
++	local st = ns.CharState()
++	st.dungeonPreparation = st.dungeonPreparation or {}
++	local previous = st.dungeonPreparation[key]
++	local selected = {}
++	for id in pairs(previous or {}) do selected[id] = true end
++	for id in pairs(ids) do selected[id] = true end
++	st.dungeonPreparation[key] = selected
++	local gid, reason = ns.Lookup.Guide("prepare", key)
++	if not gid then st.dungeonPreparation[key] = previous end
++	return gid, reason
++end
++
++function D.StartRun(key)
++	return ns.Lookup.Guide("run", key)
++end
++
++ns.Lookup.RegisterPlanner("run", entranceGuide)
++ns.Lookup.RegisterPlanner("prepare", function(key)
++	if not D.IsEnabled() then return nil, "off" end
++	local st = ns.CharState()
++	local ids = st.dungeonPreparation and st.dungeonPreparation[key]
++	if not ids then return nil, "missing" end
++	local guide, why = D.PickupGuide(key, ids)
++	if why == "nothing" then return entranceGuide(key) end
++	return guide, why
++end)
+--- /dev/null
++++ b/Polestar/Dungeons/RunXP.lua
+@@ -0,0 +1,113 @@
++-- One run, including the hand-ins already in the player's log. Kill counts
++-- follow Forge's dungeonTrash calibration (70 +/- 20), not a census.
++local _, ns = ...
++local D, Levels, L = ns.Dungeons, ns.Levels, ns.L
++local floor, min, max = math.floor, math.min, math.max
++local SIDE = { Alliance = "A", Horde = "H" }
++-- Forecast assumption, not a guaranteed per-enemy award. The dungeon XP
++-- baseline has changed; only observed XP funds route omissions (XPRouting).
++local DUNGEON_SCALE = 0.6
++
++local function progress(p)
++	return {level = p.level, xp = p.xp or 0, need = (p.xpMax or 0) > 0 and p.xpMax or Levels.LEVEL_XP[p.level]}
++end
++
++-- Return only XP the player can actually earn before the level cap.
++local function gain(t, amount)
++	local left = amount
++	while left > 0 and t.level < Levels.MAX_LEVEL do
++		local step = min(left, t.need - t.xp)
++		t.xp, left = t.xp + step, left - step
++		if t.xp >= t.need then
++			t.level, t.xp = t.level + 1, 0
++			t.need = Levels.LEVEL_XP[t.level]
++		end
++	end
++	return amount - left
++end
++
++local function highestPartyLevel(p)
++	if p.highestPartyLevel then return max(p.highestPartyLevel, p.level) end
++	local highest = p.level
++	if UnitLevel and GetNumGroupMembers then
++		local raid = IsInRaid and IsInRaid()
++		local members = GetNumGroupMembers() or 0
++		for i = 1, raid and members or members - 1 do
++			highest = max(highest, UnitLevel((raid and "raid" or "party") .. i) or 0)
++		end
++	end
++	return highest
++end
++
++local function killRun(t, count, mob, bosses, highest)
++	local total = 0
++	local function kill(level)
++		if max(highest, t.level) > level + 12 then return end
++		local one = floor(Levels.MobXP(t.level, level, true) * 0.28 * DUNGEON_SCALE + 0.5)
++		total = total + gain(t, one)
++	end
++	for i = 1, count do kill(mob) end
++	for _, level in ipairs(bosses) do kill(level) end
++	return total
++end
++
++function D.RunXP(key, mode, p)
++	local d = D.Get(key)
++	if not d then return nil end
++	p = p or Levels.Player()
++	mode = mode == "boosted" and "boosted" or "normal"
++	local s = {mode = mode, low = 0, high = 0, killLow = 0, killHigh = 0, questXP = 0, questIds = {}, unknown = 0,
++		assumptions = L["Carried dungeon quests are completed and handed in. Only quest XP is included."]}
++	if p.level >= Levels.MAX_LEVEL then return s end
++	local lower, upper = progress(p), progress(p)
++	if mode == "normal" and d.kind ~= "raid" and d.players == 5 and (d.playersMax or 5) == 5 then
++		s.assumptions = L["Heuristic for five similar-level players. Assumes 50–90 elite trash kills, encounter bosses, a 28% party share and a 60% dungeon XP factor. No rested or other bonuses. Trash counts and XP factors are estimates. Carried dungeon quests are handed in."]
++		local bosses, first, last = {}, nil, nil
++		for _, b in ipairs(D.Bosses(key)) do
++			if b.npc and not b.role then
++				if (b.level or 0) > 0 then
++					bosses[#bosses + 1] = b.level
++					first, last = min(first or b.level, b.level), max(last or b.level, b.level)
++				else
++					s.unknown = s.unknown + 1
++				end
++			end
++		end
++		local lo, hi = d.minLevel, d.maxLevel
++		if not (lo and hi and lo > 0 and hi >= lo) then lo, hi = first, last end
++		if lo then
++			local highest = highestPartyLevel(p)
++			s.killLow = killRun(lower, 50, lo, bosses, highest)
++			s.killHigh = killRun(upper, 90, hi, bosses, highest)
++		else
++			s.unknown = s.unknown + 1
++		end
++	elseif mode == "normal" and not d.players then
++		s.unknown = s.unknown + 1
++	end
++	local C, seen = ns.Compat, {}
++	s.low, s.high = s.killLow, s.killHigh
++	for _, q in ipairs(D.Quests(key, SIDE[p.faction] or p.code)) do
++		local id = q.id
++		if id and not seen[id] and (C.IsOnQuest(id) or C.IsQuestReadyForTurnIn(id))
++			and not C.IsQuestCompleted(id) and not C.IsQuestFailed(id) then
++			seen[id] = true
++			local _, blocked = D.QuestFor(q)
++			if not blocked then
++				s.questIds[#s.questIds + 1] = id
++				local full = q.rewards and q.rewards.xp
++				if type(full) == "number" and full > 0 and (q.level or 0) > 0 then
++					-- Apply the higher possible turn-in level to the lower bound.
++					local lowPay = floor(full * Levels.Share(upper.level, q.level) + 0.5)
++					local highPay = floor(full * Levels.Share(lower.level, q.level) + 0.5)
++					local earned = gain(lower, lowPay)
++					s.questXP, s.low = s.questXP + earned, s.low + earned
++					s.high = s.high + gain(upper, highPay)
++				else
++					s.unknown = s.unknown + 1
++				end
++			end
++		end
++	end
++	return s
++end
+--- /dev/null
++++ b/Polestar/Dungeons/XPRouting.lua
+@@ -0,0 +1,352 @@
++-- Dungeon forecasts are previews. Only observed instance XP and dungeon
++-- hand-ins pay for outdoor omissions; accepted quests are never abandoned.
++local _, ns = ...
++local D, C, G, L, Lv = ns.Dungeons, ns.Compat, ns.Guides, ns.L, ns.Levels
++local X = {}
++ns.DungeonXP = X
++local floor, max, min = math.floor, math.max, math.min
++local NONE = {}
++local index
++
++local function state()
++	local st = ns.CharState()
++	st.dungeonXP = st.dungeonXP or { earned = 0, omitted = {}, keep = {}, quests = {} }
++	return st.dungeonXP
++end
++
++local function loaded()
++	local Q, CX = ns.QuestDB, ns.Codex
++	return Q and Q.IsLoaded() and CX and CX.IsLoaded() and Q, CX
++end
++
++local function any(t) return type(t) == "table" and next(t) ~= nil end
++local function mark(set, ids)
++	for _, id in ipairs(type(ids) == "table" and ids or NONE) do set[id] = true end
++end
++
++-- Only built on a plan/data change, never on position updates. Keep small
++-- summaries, not decoded guide tables that would defeat Guides.Release.
++local function routeIndex()
++	if index then return index end
++	local out, protected = {}, {}
++	local p = Lv.Player()
++	for _, h in ipairs(G.List()) do
++		local g = G.Get(h.id)
++		if g and G.GuideMatches(g, p) then
++			local wasLoaded = rawget(g, "steps")
++			for si, step in ipairs(g.steps) do
++				local conditional = any(step.when) or any(step.only)
++				for _, pred in ipairs(step.when or NONE) do mark(protected,pred.q) end
++				for gi, goal in ipairs(step.goals) do
++					mark(protected, goal.pre); mark(protected, goal.preAll)
++					if goal.parent then protected[goal.parent] = true end
++					local q = goal.quest
++					if q and g.pack == "guides" and g.id:match("^forever/alliance/") and g.category == "Leveling" then
++						local r = out[q]
++						if not r then r = { id=q, goals={}, refs={}, mobs={} }; out[q] = r end
++						r.title = r.title or goal.title
++						r.level = r.level or goal.qlvl
++						r.refs[#r.refs+1] = { guide=g.id, step=si, key=si..":"..gi }
++						if conditional or any(goal.only) or goal.group or goal.escort or goal.limit or goal.parent
++							or any(goal.pre) or any(goal.preAll) then r.protected = true end
++						if goal.t == "accept" then r.accept = true end
++						if goal.t == "turnin" then r.turnin = true end
++						if goal.t ~= "accept" and goal.t ~= "turnin" and goal.t ~= "note" then
++							r.goals[#r.goals+1] = { t=goal.t, oi=goal.oi, npc=goal.npc, item=goal.item,
++								fromKind=goal.fromKind, fromId=goal.fromId, count=goal.count, lvl=goal.lvl, map=goal.map, x=goal.x, y=goal.y }
++						end
++					end
++				end
++			end
++			if not wasLoaded then G.Release(g.id) end
++		end
++	end
++	-- An independent dungeon quest still is not outdoor filler. Protect every
++	-- page and its prerequisites, including pages with no authored run anchor.
++	for _, d in ipairs(D.List()) do
++		for _, q in ipairs(D.Quests(d.key, "A")) do
++			protected[q.id] = true; mark(protected, q.chain)
++		end
++	end
++	index = { quests=out, protected=protected }
++	return index
++end
++
++local function invalidate() index = nil end
++for _, ev in ipairs({ "GUIDE_REGISTERED", "GUIDES_REGISTERED", "PACKS_CHANGED", "CODEX_LOADED", "QUESTDB_LOADED" }) do ns.On(ev, invalidate) end
++
++local function progress(q)
++	if not C.IsOnQuest(q) then return {}, 0 end
++	local rows = C.GetQuestObjectives(q)
++	if not rows then return nil end -- unknown work is not free work
++	local fraction = 0
++	for _, row in ipairs(rows) do
++		fraction = max(fraction, row.numRequired > 0 and row.numFulfilled / row.numRequired or 0)
++	end
++	return rows, fraction
++end
++
++local function mob(CX, id)
++	local n = id and CX.Npc(id)
++	return n and n.level and floor((n.level + (n.levelMax or n.level)) / 2), n and n.elite
++end
++
++local function candidate(r, p, Q, CX, idx, st)
++	local q, ch = r.id, ns.CharState()
++	if ns.SleepingBagRoute and ns.SleepingBagRoute.Protected(q) then return nil end
++	if r.protected or idx.protected[q] or not r.accept or not r.turnin or #r.goals == 0
++		or (r.level and r.level > 0 and (r.level > p.level+2 or r.level < p.level-5))
++		or st.keep[q] or st.omitted[q] or (ch.skippedQuests or NONE)[q] or (ch.pinnedQuests or NONE)[q]
++		or C.IsQuestCompleted(q) or C.IsQuestFailed(q) or C.IsQuestReadyForTurnIn(q) then return nil end
++	local rec, cx = Q.GetQuest(q), CX.Quest(q)
++	if not rec or not cx or any(rec.pre) or any(rec.preAll) or any(rec.excl) or rec.parent or cx.parent
++		or any(cx.pre) or any(cx.preAny) or any(cx.closedBy) or rec.skill or rec.holiday or rec.limit
++		or (rec.classes or 0) ~= 0 or (cx.classes or 0) ~= 0
++		or any(Q.FollowUps(q)) or any(CX.FollowUps(q)) then return nil end
++	for _, ref in ipairs(r.refs) do
++		local skipped = (ch.skipped[ref.guide] or NONE)
++		local manual = (ch.manual[ref.guide] or NONE)
++		if skipped[ref.step] or skipped[ref.key] or manual[ref.key] then return nil end
++	end
++	local level = cx.level or rec.level
++	if not level or level > p.level + 2 or level < p.level - 5 or not cx.xp or cx.xp <= 0 then return nil end
++	local rows, fraction = progress(q)
++	if not rows or fraction >= 0.5 then return nil end
++	local reward = floor(cx.xp * Lv.Share(p.level, level) + 0.5)
++	local cost, rank, work, mobs, seen, at = reward, 3, 0, {}, {}, nil
++	for _, goal in ipairs(r.goals) do
++		local key = goal.oi or (goal.t .. ":" .. tostring(goal.npc or goal.item))
++		if not seen[key] then
++			seen[key] = true
++			local row = goal.oi and rows[goal.oi]
++			local n = max(0, (row and row.numRequired or goal.count or 1) - (row and row.numFulfilled or 0))
++			if not at and goal.map and goal.x and goal.y then at={map=goal.map,x=goal.x,y=goal.y} end
++			local id, chance
++			if goal.t == "kill" then
++				id, rank = goal.npc, min(rank, 2)
++			elseif goal.t == "collect" and goal.fromKind == "npc" then
++				id = goal.fromId
++				chance = goal.item and id and Q.GetDropChance(goal.item, id)
++				if not chance or chance <= 0 or chance > 100 then return nil end
++				n = math.ceil(n / (chance / 100))
++				rank = min(rank, chance < 35 and 0 or 3)
++			elseif goal.t == "collect" and goal.fromKind == "object" then
++				-- Gathering has no predictable kill XP. Its route reward alone pays for it.
++			elseif goal.t ~= "complete" then return nil end
++			if id then
++				local ml, elite = mob(CX, id)
++				if not ml then return nil end
++				mobs[id] = true
++				work = work + n
++				cost = cost + n * Lv.MobXP(p.level, ml, elite)
++			elseif goal.t == "complete" then return nil end
++		end
++	end
++	if cost <= 0 then return nil end
++	local here = ns.PlayerPoint()
++	local travel = here and at and ns.TravelCost(here, at) or 0
++	return { id=q, title=r.title or rec.title or tostring(q), cost=cost, questXP=reward,
++		rank=rank, work=work, mobs=mobs, travel=travel or 0, progress=fraction }
++end
++
++function X.Plan(budget)
++	local Q, CX = loaded()
++	local p, st = Lv.Player(), state()
++	if not Q or p.faction ~= "Alliance" or p.level >= Lv.MAX_LEVEL then return {quests={},xp=0,missing=not Q} end
++	local idx, list = routeIndex(), {}
++	for _, r in pairs(idx.quests) do
++		local e = candidate(r, p, Q, CX, idx, st)
++		if e then list[#list+1] = e end
++	end
++	-- Do not drop a collection that is free alongside another retained quest.
++	local users = {}
++	for q, r in pairs(idx.quests) do
++		if not C.IsQuestCompleted(q) and not st.omitted[q] then
++			for _, g in ipairs(r.goals) do
++				local id = g.t == "kill" and g.npc or g.fromKind == "npc" and g.fromId
++				if id then users[id] = users[id] or {}; users[id][q] = true end
++			end
++		end
++	end
++	table.sort(list, function(a,b)
++		if a.rank ~= b.rank then return a.rank < b.rank end
++		if a.progress ~= b.progress then return a.progress < b.progress end
++		if a.travel ~= b.travel then return a.travel > b.travel end
++		if a.work ~= b.work then return a.work > b.work end
++		return a.id < b.id
++	end)
++	local chosen, spent = {}, 0
++	for _, e in ipairs(list) do
++		local shared
++		for id in pairs(e.mobs) do
++			for other in pairs(users[id] or NONE) do if other ~= e.id then shared = true end end
++		end
++		if not shared and spent + e.cost <= max(0,budget or 0) then
++			chosen[#chosen+1], spent = e, spent + e.cost
++		end
++	end
++	return { quests=chosen, xp=spent }
++end
++
++function X.IsOmitted(q) return state().omitted[q] ~= nil end
++function X.RestoreQuest(q)
++	local st = state()
++	local was = st.omitted[q] ~= nil
++	st.omitted[q], st.keep[q] = nil, true
++	return was
++end
++
++function X.Reconcile()
++	local st = state()
++	if not st.enabled or not D.IsEnabled() or C.IsInInstance() or C.InCombat() then return end
++	local g = ns.Engine.GetGuide()
++	if not g or g.category ~= "Leveling" or not g.id:match("^forever/alliance/") then return end
++	local spent = 0
++	for _, e in pairs(st.omitted) do spent = spent + e.cost end
++	if st.earned <= spent then return end
++	local plan = X.Plan(st.earned-spent)
++	for _, e in ipairs(plan.quests) do st.omitted[e.id] = e end
++	if #plan.quests > 0 then
++		ns.Print(L["Dungeon XP replaced %d optional outdoor quests. Accepted quests stay in your log. /polestar dungeonxp lists them; /polestar dungeonxp undo restores them."]:format(#plan.quests))
++		ns.Fire("DUNGEON_XP_CHANGED")
++	end
++end
++
++local function snapshot()
++	local p = Lv.Player()
++	return {level=p.level,xp=p.xp or 0,need=(p.xpMax or 0)>0 and p.xpMax or Lv.LEVEL_XP[p.level] or 0}
++end
++
++local function delta(a,b)
++	if not a or b.level < a.level then return 0 end
++	if b.level == a.level then return max(0,b.xp-a.xp) end
++	local n = a.need-a.xp+b.xp
++	for level=a.level+1,b.level-1 do n=n+(Lv.LEVEL_XP[level] or 0) end
++	return max(0,n)
++end
++
++function X.Sample()
++	local st, now = state(), snapshot()
++	local run = st.active
++	if not run then return end
++	local inside = C.IsInInstance() and C.GetInstanceMapID() == run.map
++	if inside and run.inside then st.earned = st.earned + delta(run.last,now) end
++	run.last, run.inside = now, inside and true or false
++end
++
++function X.Begin(key,mode)
++	local d, forecast = D.Get(key), D.RunXP(key,mode)
++	if not d or not forecast or Lv.Player().faction ~= "Alliance" then return nil,"missing" end
++	local st = state()
++	st.enabled = true
++	st.active = {key=key,map=d.map,mode=forecast.mode,last=snapshot(),inside=false}
++	for _, id in ipairs(forecast.questIds) do st.quests[id] = true end
++	return true
++end
++
++function X.Cancel()
++	local st = state()
++	st.active = nil -- credit already earned remains valid; unearned forecast never counts
++end
++
++ns.On("DUNGEON_ANSWERED",function(map,answer)
++	local run=state().active
++	if answer==false and run and run.map==map then X.Cancel() end
++end)
++
++function X.Undo()
++	local st = state()
++	for q in pairs(st.omitted) do st.keep[q] = true end
++	st.omitted, st.enabled, st.active = {}, false, nil
++	ns.Fire("DUNGEON_XP_CHANGED")
++end
++
++local scheduled
++local function later()
++	if scheduled then return end
++	scheduled = true
++	ns.After(0.3,function() scheduled=nil; X.Reconcile() end)
++end
++ns.RegisterEvent("PLAYER_XP_UPDATE",function(_,unit) if not unit or unit=="player" then X.Sample() end end)
++ns.RegisterEvent("PLAYER_LEVEL_UP",later)
++for _, event in ipairs({"PLAYER_ENTERING_WORLD","ZONE_CHANGED_NEW_AREA"}) do
++	ns.RegisterEvent(event,function() X.Sample(); later() end)
++end
++ns.OnLogin(function()
++	-- Never charge offline progress to a saved instance session.
++	local run=state().active
++	if run then run.last,run.inside=snapshot(),false end
++	later()
++end)
++ns.RegisterEvent("QUEST_ACCEPTED",function(_,q)
++	local st=state()
++	local run=st.active
++	if run and C.IsInInstance() and C.GetInstanceMapID()==run.map and D.Quest(run.key,q) then st.quests[q]=true end
++end)
++ns.RegisterEvent("QUEST_TURNED_IN",function(_,q,xp)
++	local st=state()
++	if st.quests[q] then
++		st.quests[q]=nil
++		-- Instance XP sampling already includes any hand-ins inside.
++		if not C.IsInInstance() and type(xp)=="number" and xp>0 then st.earned=st.earned+xp end
++	end
++	later()
++end)
++ns.RegisterEvent("PLAYER_REGEN_ENABLED",later)
++for _, ev in ipairs({"GUIDE_CHANGED","STEP_CHANGED","CODEX_LOADED","QUESTDB_LOADED"}) do ns.On(ev,later) end
++
++local POPUP="POLESTAR_DUNGEON_XP"
++function D.ConfirmRun(key,mode)
++	mode=mode=="boosted" and "boosted" or "normal"
++	local forecast=D.RunXP(key,mode)
++	if not forecast or not D.IsEnabled() then return nil,"missing" end
++	if not (StaticPopupDialogs and StaticPopup_Show) then return nil,"dialog" end
++	local plan=X.Plan(forecast.low)
++	X.preview={forecast=forecast,plan=plan}
++	local d=D.Get(key)
++	local text=L["Go to %s? Estimated XP: %s–%s. Quest rewards: %s."]:format(d.name,ns.Thousands(forecast.low),ns.Thousands(forecast.high),ns.Thousands(forecast.questXP))
++	text=text.."\n"..(mode=="boosted" and L["Boosted: quest XP only."] or L["Normal group: approximate kill XP plus quest rewards."])
++	if forecast.unknown>0 then text=text.."\n"..L["Some XP data is unknown and is not counted."] end
++	text=text.."\n"..L["Only earned XP replaces independent outdoor quests. Chains stay protected. Accepted quests stay in your log."]
++	if plan.missing then text=text.."\n"..L["Quest data is unavailable: no outdoor quests can be omitted yet."]
++	elseif #plan.quests>0 then
++		local titles={}
++		for i=1,min(3,#plan.quests) do titles[#titles+1]=plan.quests[i].title end
++		text=text.."\n"..L["Preview (%d quests): %s"]:format(#plan.quests,table.concat(titles,", "))
++	else text=text.."\n"..L["No safe optional quests fit this estimate right now."] end
++	text=text.."\n"..L["Full estimate and list: /polestar dungeonxp preview"]
++	StaticPopupDialogs[POPUP]={text="%s",button1=L["Yes"],button2=L["No"],
++		button3=mode=="normal" and L["Being boosted"] or L["Normal group"],
++		OnAccept=function(_,data)
++			local gid,why=D.StartRun(data.key)
++			if gid then X.Begin(data.key,data.mode)
++			else ns.Print(L["No guide could be made for this (%s)."]:format(tostring(why))) end
++		end,
++		OnAlt=function(_,data) ns.After(0,function() D.ConfirmRun(data.key,data.mode=="normal" and "boosted" or "normal") end) end,
++		timeout=0,whileDead=true,hideOnEscape=true,preferredIndex=3}
++	StaticPopup_Show(POPUP,text,nil,{key=key,mode=mode})
++	return true
++end
++
++ns.RegisterCommand("dungeonxp",function(rest)
++	local want=rest:match("^start%s+(.+)$")
++	if want then
++		if Lv.Player().faction~="Alliance" then ns.Print(L["Dungeon XP route omissions are available for Alliance characters."]); return end
++		local key=D.Get(want) and want or D.Find(want)
++		if not key then ns.Print(L["Dungeon not found. Use dungeonxp start followed by a dungeon name or key."]); return end
++		local ok,why=D.ConfirmRun(key)
++		if not ok then ns.Print(L["No guide could be made for this (%s)."]:format(tostring(why))) end
++		return
++	end
++	if rest=="start" then ns.Print(L["Use dungeonxp start followed by a dungeon name or key."]); return end
++	if rest=="undo" then X.Undo(); ns.Print(L["Dungeon XP omissions restored."]); return end
++	if rest=="cancel" then X.Cancel(); ns.Print(L["Dungeon XP run tracking stopped."]); return end
++	if rest=="preview" and X.preview then
++		ns.Print(X.preview.forecast.assumptions)
++		for _,e in ipairs(X.preview.plan.quests) do ns.Print(L["Preview: %s (%s XP of remaining work)"]:format(e.title,ns.Thousands(e.cost))) end
++		return
++	end
++	local st,n=state(),0
++	for _,e in pairs(st.omitted) do n=n+1; ns.Print(L["Omitted: %s (%s XP of remaining work)"]:format(e.title,ns.Thousands(e.cost))) end
++	ns.Print(L["Dungeon XP recorded: %s. Optional quests omitted: %d. Use dungeonxp undo to restore, or dungeonxp cancel to stop tracking this run."]:format(ns.Thousands(st.earned),n))
++end,L["Dungeon XP omissions: start a run, list, undo, or cancel"])
