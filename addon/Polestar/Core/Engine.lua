@@ -711,7 +711,8 @@ Own.levelMarks = setmetatable({}, { __mode = "k" })
 -- go with it, their prerequisite no longer coming (Own.preBlocked).
 function Own.questSkipped(q)
 	local list = ns.CharState().skippedQuests
-	return type(list) == "table" and list[q] == true
+	return (type(list) == "table" and list[q] == true)
+		or (ns.DungeonXP and ns.DungeonXP.IsOmitted(q)) or false
 end
 
 Own.skipMarks = {}
@@ -15801,6 +15802,7 @@ end
 -- for no quest id.
 function Engine.SkipQuest(questID, on)
 	if type(questID) ~= "number" then return false end
+	if on == false and ns.DungeonXP then ns.DungeonXP.RestoreQuest(questID) end
 	local st = ns.CharState()
 	if type(st.skippedQuests) ~= "table" then st.skippedQuests = {} end
 	st.skippedQuests[questID] = on ~= false or nil
@@ -16210,6 +16212,10 @@ for _, event in ipairs({ "ZONE_CHANGED_INDOORS", "MINIMAP_UPDATE_ZOOM" }) do
 end
 -- The quest database says which quest collects count the bags (Own.bagCollect).
 ns.On("QUESTDB_LOADED", onUpdateEvent)
+ns.On("DUNGEON_XP_CHANGED", function()
+	placing, Own.hereDirty = nil, true
+	requestUpdate()
+end)
 -- The Hearthstone's cooldown started, ended or the bind moved (QoL/Hearth.lua).
 ns.On("QOL_HEARTH_CHANGED", onUpdateEvent)
 ns.On("TIMED_PULL", onUpdateEvent) -- a timed hand-in pulled forward or let go (Own.timedAim)

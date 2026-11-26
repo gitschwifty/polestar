@@ -263,7 +263,7 @@ function DT.Model(c)
 		if c.waiting and c.waiting > 0 then m.giver = m.giver .. format(L[" · Available later: %d"], c.waiting) end
 		m.act = { label = c.phase == "ready" and L["Start dungeon guide"] or L["Pick up nearby quests"], run = function()
 			local gid, why
-			if c.phase == "ready" then gid, why = Dg.StartRun(c.key) else gid, why = Dg.PrepareRun(c.key, c.selected) end
+			if c.phase == "ready" then gid, why = Dg.ConfirmRun(c.key) else gid, why = Dg.PrepareRun(c.key, c.selected) end
 			if gid then ns.Set("ui.shown", true); CT().Hide()
 			elseif why == "tabs" then ns.Print(L["Six tabs is the limit. Close one to open another."])
 			else ns.Print(format(L["No guide could be made for this (%s)."], tostring(why))) end

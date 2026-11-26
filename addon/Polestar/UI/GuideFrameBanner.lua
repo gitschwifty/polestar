@@ -723,7 +723,7 @@ ns.UI.GuideFrame.Part(function(GF)
 			local key = D and D.ForMap and D.ForMap(n.map)
 			local plan = key and D.DeparturePlan and D.DeparturePlan(key)
 			if plan and plan.phase == "prepare" and D.PrepareRun then D.PrepareRun(key, plan.selected)
-			elseif plan and plan.phase == "ready" and D.StartRun then D.StartRun(key)
+			elseif plan and plan.phase == "ready" and D.ConfirmRun then D.ConfirmRun(key)
 			elseif key and D.Open then D.Open(key) end
 		elseif kind == "stepSkip" then
 			notices.stepSkip = nil
