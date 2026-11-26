@@ -15408,6 +15408,7 @@ test('Alliance level tidy 30-40: Anything of Value, Zimmix and Kebok\'s ears in 
 	const list = goals('forever/alliance/30-40/04b-stranglethorn-vale.guide');
 	const ruins = list[at(list, 'collect 2007 (third tablet)', (g) => g.t === 'collect' && g.item === 2007)].s;
 	for (const [what, pred] of [['accept 97329', is('accept', 97329)], ['collect 1519', (g) => g.t === 'collect' && g.item === 1519], ['collect 277953', (g) => g.t === 'collect' && g.item === 277953]]) assert.equal(list[at(list, what, pred)].s, ruins, `${what} on the Zul'Kunda step`);
+	assert.ok(at(list, 'accept 97329', is('accept', 97329)) < at(list, 'collect 2007 (third tablet)', (g) => g.t === 'collect' && g.item === 2007), 'take Where\'s the Key before entering the ruins\' objectives');
 	const lozgil = at(list, 'turnin 97328', is('turnin', 97328));
 	assert.equal(list[lozgil].s, list[at(list, 'turnin 97331', is('turnin', 97331))].s, 'Lozgil takes both on the Booty Bay stop');
 	assert.equal(list[lozgil].s, list[at(list, 'turnin 189', is('turnin', 189))].s, 'Kebok on the same stop');

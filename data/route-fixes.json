@@ -5665,15 +5665,15 @@
 			},
 			{
 				"a": [
-					"task",
-					207
+					"accept",
+					97329
 				],
 				"b": [
 					"task",
-					97329
+					207
 				],
 				"faction": "Alliance",
-				"why": "Alliance 30-40 fix round 1 (0.4.0): Zimmix Sputterspark's rescue, Kebok's Bloodscalp Ears (189) and the Stolen Shipments (97328) are worked in the ruins of Zul'Kunda on 04b at about 36, beside the third troll tablet, not on 04's Savage Coast at about 34: the ruins' core (Berserkers, Headhunters, Witch Doctors 36-37) was three over the player there (0.3.5+ players' recordings: 23 deaths by 10 people in the ruins at 33.8-35.2)."
+				"why": "Alliance 30-40 fix round 1 (0.4.0), clarified by a player report: accept Where's the Key? from Zimmix before doing any work in Zul'Kunda. Its Primitive Key can take roughly 40 troll kills at the observed low drop rate, so the quest must be active before the route starts the nearby troll tablets, ears and shipment objectives."
 			},
 			{
 				"a": [
