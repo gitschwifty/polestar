@@ -90,7 +90,7 @@ local type, pairs, ipairs, pcall, tostring = type, pairs, ipairs, pcall, tostrin
 local find, lower, format, gsub = string.find, string.lower, string.format, string.gsub
 local sort, floor = table.sort, math.floor
 
-ns.RegisterDefaults("dungeons", { enabled = true, headsUp = true }) -- headsUp: UI/DungeonToast.lua
+ns.RegisterDefaults("dungeons", { enabled = true, headsUp = true, routePreparation = true, nearbyQuests = true }) -- headsUp: UI/DungeonToast.lua
 
 local function enabled() return ns.Get("dungeons.enabled") and true or false end
 Dungeons.IsEnabled = enabled

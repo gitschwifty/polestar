@@ -598,9 +598,10 @@ end
 local function pickupDone(key)
 	local E, Lk = ns.Engine, LK()
 	if not (E and E.GetTabs and Lk.GuideId) then return nil end
-	local id = Lk.GuideId("pickup", key)
+	local ids = {}
+	for _, kind in ipairs({ "pickup", "prepare", "run" }) do ids[Lk.GuideId(kind, key)] = true end
 	for i, t in ipairs(E.GetTabs()) do
-		if t.guideId == id and (t.complete or t.stepIndex == t.stepCount) then return i, id end
+		if ids[t.guideId] and (t.complete or t.stepIndex == t.stepCount) then return i, t.guideId end
 	end
 	return nil
 end

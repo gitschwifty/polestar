@@ -41,7 +41,7 @@ ns.RegisterDefaults("behavior", {
 	trainReminder = "2", -- "2" | "1" | "off": remind to visit the class trainer every 2 levels, every level, never
 	offerClassQuests = true, -- offer a Class guide in a tab when it opens for the character (QoL/ClassQuests.lua)
 	groupQuests = "ask", -- "ask" | "do" | "skip": the answer at a group quest (`when group`) the player has not answered (Own.groupAnswer)
-	dungeons = "skip", -- "skip" | "ask" | "run": "Dungeons in my route", the answer for a dungeon (`when dungeon`) the character has not answered one by one (Own.dungeonAnswer)
+	dungeons = "prepare", -- "prepare" (Alliance on-way pickups) | "skip" | "ask" | "run"; each dungeon can still be declined
 	lostQuests = "ask", -- "ask" | "back" | "skip": a quest the route had passed that leaves the log (abandoned, failed): the window asks, or the guide goes back for it or skips it at once (Own.holdLost)
 	suggestFrom = "guides", -- pack id the suggestions come from (Guides.SuggestSource); ours fill in
 	whileHere = true, -- "While you're here": a quick objective of a later step close by, as one line under the step (Own.hereBuild)
@@ -1051,18 +1051,24 @@ end
 -- this dungeon, per character (CharState().dungeons[map], Engine.ChooseDungeon:
 -- Options, Discovery, Dungeons, or the guide window's question), else the
 -- answer for every dungeon (behavior.dungeons, "Dungeons in my route": "run",
--- "ask": none, anything else Skip, the default, so the solo route is what a
--- player gets until they choose). A dungeon the compiler found no Map id for
+-- "ask": none, "prepare": Alliance route pickups, otherwise Skip).
+-- A dungeon the compiler found no Map id for
 -- is never run, nor is a city dungeon of the other faction
 -- (Engine.EnemyCityDungeon), whatever the answers, nor is any while dungeons
--- in the route are held back (ns.dungeonRoute off: every answer reads Skip,
+-- in the route are held back (Engine.DungeonRouteOn false: every answer reads Skip,
 -- the saved ones are kept).
 function Own.dungeonAnswer(map)
-	if type(map) ~= "number" or not ns.dungeonRoute or Engine.EnemyCityDungeon(map) then return false end
+	if type(map) ~= "number" or not Engine.DungeonRouteOn() or Engine.EnemyCityDungeon(map) then return false end
 	local answer = ns.CharState().dungeons[map]
 	if answer ~= nil then return answer == true end
 	local all = ns.Get("behavior.dungeons")
 	if all == "run" then return true elseif all == "ask" then return nil end
+	-- Prepare the route's convenient Alliance pickups, then offer a departure
+	-- choice at its run. A saved Skip remains Skip. Wailing Caverns is an
+	-- explicit outing, not an automatic Alliance detour.
+	if all == "prepare" and Compat().GetPlayerFaction() == "Alliance" and ns.Get("dungeons.routePreparation") then
+		return map ~= 43
+	end
 	return false
 end
 
@@ -10378,9 +10384,12 @@ function Engine.DungeonChosen(map)
 	return Own.dungeonAnswer(map) == true
 end
 
--- Whether dungeons in the route are offered at all (ns.dungeonRoute, Core/Init.lua):
--- off, every dungeon is skipped and no window offers the choice.
-function Engine.DungeonRouteOn() return ns.dungeonRoute == true end
+-- Alliance preparation uses the existing conditional pickup/run anchors.
+-- The global rollout flag and the Horde's previous behavior stay separate.
+function Engine.DungeonRouteOn()
+	return ns.dungeonRoute == true or (Compat().GetPlayerFaction() == "Alliance"
+		and ns.Get("dungeons.enabled") and ns.Get("dungeons.routePreparation")) and true or false
+end
 
 -- true (run it), false (skip it) or nil (ask), as the route reads it.
 function Engine.DungeonAnswer(map) return Own.dungeonAnswer(map) end
@@ -10390,7 +10399,7 @@ function Engine.DungeonAnswer(map) return Own.dungeonAnswer(map) end
 -- of the other faction (Engine.EnemyCityDungeon). Nothing while dungeons in the
 -- route are held back (Engine.DungeonRouteOn): the saved answers stay as they are.
 function Engine.ChooseDungeon(map, answer)
-	if not ns.dungeonRoute or type(map) ~= "number" or (answer ~= nil and answer ~= true and answer ~= false) then return end
+	if not Engine.DungeonRouteOn() or type(map) ~= "number" or (answer ~= nil and answer ~= true and answer ~= false) then return end
 	if answer == true and Engine.EnemyCityDungeon(map) then return end
 	ns.CharState().dungeons[map] = answer
 	Own.dungeonGen = Own.dungeonGen + 1
@@ -10523,7 +10532,7 @@ end
 -- held back (Engine.DungeonRouteOn), so nothing offers them.
 Own.guideDungeons = nil -- { n = guides listed, out }
 function Engine.GuideDungeons()
-	if not ns.dungeonRoute then return {} end
+	if not Engine.DungeonRouteOn() then return {} end
 	if not player then refreshPlayer() end
 	local list = Guides.List()
 	local cached = Own.guideDungeons
@@ -11434,7 +11443,7 @@ Own.numbering = setmetatable({}, { __mode = "k" })
 Own.dungeonGen = 0
 function Own.numbersOf(g)
 	if not player then refreshPlayer() end
-	local key = tostring(player.class) .. "/" .. tostring(player.race) .. "/" .. tostring(player.faction) .. "/" .. Own.dungeonGen .. (ns.dungeonRoute and "/d" or "")
+	local key = tostring(player.class) .. "/" .. tostring(player.race) .. "/" .. tostring(player.faction) .. "/" .. Own.dungeonGen .. (Engine.DungeonRouteOn() and "/d" or "")
 	local n = Own.numbering[g]
 	if n and n.key == key then return n end
 	n = { key = key, of = {}, hidden = {}, total = 0 }
@@ -15933,7 +15942,8 @@ ns.On("PARTY_PROGRESS", onUpdateEvent)
 -- answer for every dungeon (behavior.dungeons, Own.dungeonAnswer; a profile
 -- switch changes every setting) counts the step numbers afresh too.
 ns.On("SETTING_CHANGED", function(path)
-	if path == "behavior.dungeons" or path == "behavior" or path == nil or path == "" then
+	if path == "behavior.dungeons" or path == "behavior" or path == "dungeons" or path == "dungeons.enabled"
+		or path == "dungeons.routePreparation" or path == nil or path == "" then
 		Own.dungeonGen = Own.dungeonGen + 1
 		requestUpdate()
 	end

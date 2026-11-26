@@ -1867,9 +1867,16 @@ local function offered(key, set)
 	return st.pickupOffer ~= nil and st.pickupOffer[key] == true
 end
 
-function Dungeons.PickupGuide(key)
-	local plan, err = Dungeons.PickupPlan(key, offered(key))
+function Dungeons.PickupGuide(key, selected)
+	local plan, err = Dungeons.PickupPlan(key, selected == nil and offered(key) or false)
 	if not plan then return nil, err end
+	if selected then
+		local take = {}
+		for _, t in ipairs(plan.take) do
+			if selected[t.quest.id] then take[#take + 1] = t end
+		end
+		plan.take, plan.waiting = take, {}
+	end
 	if #plan.take == 0 then return nil, "nothing" end
 	local d = plan.dungeon
 	local steps, pre = route(key, plan)

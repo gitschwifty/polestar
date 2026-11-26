@@ -85,7 +85,7 @@ local function upgradeSeen(level)
 	st.dungeonToastBestAt = true
 	local Dg = D()
 	for key, v in pairs(st.dungeonToastSeen or {}) do
-		local best = v == true and Dg.BestAt(key)
+		local best = v == true and not key:find("/", 1, true) and Dg.BestAt(key)
 		if best and level < best then st.dungeonToastSeen[key] = "later" end
 	end
 end
@@ -107,6 +107,45 @@ end
 local function on()
 	local Dg = D()
 	return Dg and Dg.IsEnabled and Dg.IsEnabled() and ns.Get("dungeons.headsUp") and true or false
+end
+
+-- A dungeon quest is useful even when the active guide is for another zone.
+-- Quest windows already give us the exact quests offered by the NPC, so this
+-- stays cheap and does not require scanning every NPC near the player.  The
+-- offer is deliberately advisory: it never accepts or changes the guide.
+local offeredDungeonKey
+local function nearbyDungeonQuests(source)
+	local Dg, C = D(), ns.Compat
+	if not (Dg and Dg.IsEnabled and Dg.IsEnabled() and ns.Get("dungeons.nearbyQuests") and C and C.GetOfferedQuests and Dg.List and Dg.Quests and Dg.PickupPlan) then return end
+	local offered = C.GetOfferedQuests(source)
+	if type(offered) ~= "table" or #offered == 0 then return end
+	local wanted, names = {}, {}
+	for _, d in ipairs(Dg.List()) do
+		local plan = Dg.PickupPlan(d.key, true)
+		if plan and plan.take then
+			for _, take in ipairs(plan.take) do
+				local id = take.quest and take.quest.id
+				if id then wanted[id], names[id] = d.name, (take.quest.title or names[id]) end
+			end
+		end
+	end
+	local found = {}
+	for _, id in ipairs(offered) do
+		local key = wanted[id]
+		if key and not found[id] then found[id] = { id = id, dungeon = key, title = names[id] or (C.GetQuestTitle and C.GetQuestTitle(id)) or tostring(id) } end
+	end
+	if not next(found) then return end
+	local signature, lines, ids = source, {}, {}
+	for id, q in pairs(found) do signature = signature .. ":" .. id; lines[#lines + 1] = q end
+	for id in pairs(found) do ids[#ids + 1] = id end
+	table.sort(ids)
+	signature = source .. ":" .. table.concat(ids, ":")
+	if signature == offeredDungeonKey then return end
+	offeredDungeonKey = signature
+	table.sort(lines, function(a, b) return a.title < b.title end)
+	local labels = {}
+	for _, q in ipairs(lines) do labels[#labels + 1] = q.title .. " (" .. q.dungeon .. ")" end
+	ns.Print("|cffd9a441DUNGEON QUEST|r available here: " .. table.concat(labels, ", ") .. ".")
 end
 
 -- At login, before any plan is made: whether dungeon d can have come due
@@ -136,6 +175,30 @@ local function tooLittle(plan, p, level)
 	return s.unknown == 0 and (s.levels or 0) < MIN_WORTH
 end
 
+-- Remember each phase independently. Moving away from a giver and back
+-- does not re-open a dismissed preparation card.
+local function phaseKey(key, phase)
+	return key .. "/" .. phase
+end
+
+local function routeCandidates(level, mode)
+	local Dg, E = D(), ns.Engine
+	local guide = E and E.GetGuide and E.GetGuide()
+	local target = guide and guide.category == "Leveling" and E.GetWaypoint and E.GetWaypoint()
+	local out, told = {}, seen()
+	for _, d in ipairs(Dg.List()) do
+		local c = Dg.DeparturePlan(d.key, level, target, d)
+		if c and (mode == "any" or not told[phaseKey(c.key, c.phase)]) then out[#out + 1] = c end
+	end
+	sort(out, function(a, b)
+		if a.phase ~= b.phase then return a.phase == "ready" end
+		if a.travel ~= b.travel then return a.travel < b.travel end
+		if a.carried ~= b.carried then return a.carried > b.carried end
+		return a.key < b.key
+	end)
+	return out
+end
+
 -- The dungeons to tell this character about at `level` (the character's when
 -- nil), the one that came due last first ("any": told ones too, for the
 -- command; "turnin": only dungeons whose page has questId): { key, name,
@@ -148,6 +211,9 @@ function DT.Candidates(level, mode, questId)
 	level = level or p.level
 	local side = SIDE[p.faction or ""]
 	if type(level) ~= "number" or not side then return {} end
+	if side == "A" and Dg.DeparturePlan and ns.Get("dungeons.routePreparation") then
+		return routeCandidates(level, mode)
+	end
 	local list = Dg.List()
 	if #list > 0 then upgradeSeen(level) end
 	local told, out = seen(), {}
@@ -157,7 +223,7 @@ function DT.Candidates(level, mode, questId)
 		-- faction (Dungeons.EnemyCapital: the Ruins of Lordaeron has Alliance quests, but it is the Undercity's).
 		local min, max, from = d.minLevel, d.maxLevel, d.floor or d.minLevel
 		local best = d.kind == "dungeon" and (mode == "any" or told[d.key] ~= true) and from and level >= from and (not max or level <= max)
-			and (d.quests[side] or 0) > 0 and not (Dg.EnemyCapital and Dg.EnemyCapital(d.key, side))
+			and (d.quests[side] or 0) > 0 and (not Dg.AutomaticDungeon or Dg.AutomaticDungeon(d, side)) and not (Dg.EnemyCapital and Dg.EnemyCapital(d.key, side))
 			and (mode ~= "turnin" or onPage(d.key, questId)) and math.max(Dg.BestAt(d.key) or from, from)
 		if best and level >= best and (mode ~= "login" or recent(d, level, best)) then
 			local plan = Dg.PickupPlan(d.key, true)
@@ -190,6 +256,24 @@ function DT.Model(c)
 	local m = { dungeon = c.key, art = Dg.Art and Dg.Art(c.key), icon = Theme.Media("icon-dungeon"), iconColor = "dungeon", titleColor = "text" }
 	m.head = format(L["LEVEL %d · DUNGEON"], c.level)
 	m.facts = format(L["Level %d · Dungeon"], c.level)
+	if c.phase then
+		m.seenKey = phaseKey(c.key, c.phase)
+		m.title = c.phase == "ready" and format(L["Ready to leave for %s"], c.name) or format(L["Prepare for %s"], c.name)
+		m.giver = format(L["Quest log: %d · Nearby pickups: %d · Other pickups: %d"], c.carried, c.take, c.remote)
+		if c.waiting and c.waiting > 0 then m.giver = m.giver .. format(L[" · Available later: %d"], c.waiting) end
+		m.act = { label = c.phase == "ready" and L["Start dungeon guide"] or L["Pick up nearby quests"], run = function()
+			local gid, why
+			if c.phase == "ready" then gid, why = Dg.StartRun(c.key) else gid, why = Dg.PrepareRun(c.key, c.selected) end
+			if gid then ns.Set("ui.shown", true); CT().Hide()
+			elseif why == "tabs" then ns.Print(L["Six tabs is the limit. Close one to open another."])
+			else ns.Print(format(L["No guide could be made for this (%s)."], tostring(why))) end
+			return gid, why
+		end }
+		m.more = { label = L["Open in Dungeons"], run = function() return DT.SeePage(c.key) end }
+		m.off = { label = L["Skip this dungeon"], run = function() ns.Engine.ChooseDungeon(c.map, false) end }
+		m.later = { label = L["Later"] }
+		return m
+	end
 	m.title = format(L["%s is open to you"], c.name)
 	local quests = c.take == 1 and L["1 quest to pick up"] or format(L["%d quests to pick up"], c.take)
 	local range = UI.LevelRange and UI.LevelRange(c.minLevel, c.maxLevel)
@@ -227,7 +311,7 @@ local function toldWhenShown()
 	w:HookScript("OnShow", function()
 		local T = CT()
 		local m = T and T.current
-		if m and m.dungeon and T.frame and T.frame:IsShown() then seen()[m.dungeon] = true end
+		if m and m.dungeon and T.frame and T.frame:IsShown() then seen()[m.seenKey or m.dungeon] = true end
 	end)
 end
 
@@ -237,7 +321,7 @@ function DT.Show(c)
 	if not (c and T and T.ShowCard) then return false end
 	local shown = T.ShowCard(DT.Model(c))
 	if shown then
-		seen()[c.key] = true
+		seen()[c.phase and phaseKey(c.key, c.phase) or c.key] = true
 	elseif T.current and T.current.dungeon == c.key then
 		toldWhenShown()
 	end
@@ -247,7 +331,7 @@ end
 -- A dungeon card dismissed (Later, the close button, one of its buttons)
 -- counts as told; with Later below best-at, only until best-at ("later").
 ns.On("HEADS_UP_HIDDEN", function(m)
-	if type(m) == "table" and m.dungeon then seen()[m.dungeon] = m.backAtBest and "later" or true end
+	if type(m) == "table" and m.dungeon then seen()[m.seenKey or m.dungeon] = m.backAtBest and "later" or true end
 end)
 
 -- "Open in Dungeons": the dungeon's page in the hub, where its quests,
@@ -290,7 +374,7 @@ local pending = {}
 
 -- Modes that never load the Codex (DT.Check): its 7 MB load at every login
 -- or at the first hand-in would cost every character, whatever its level.
-local NO_LOAD = { login = true, turnin = true }
+local NO_LOAD = { login = true, turnin = true, route = true }
 
 local function codexLoaded()
 	local X = ns.Codex
@@ -299,6 +383,7 @@ end
 
 function DT.Check(level, mode, questId)
 	if not on() then return false end
+	if mode == "route" and (not ns.Get("dungeons.routePreparation") or player().faction ~= "Alliance") then return false end
 	if NO_LOAD[mode] and not codexLoaded() then return false end
 	local C, T = ns.Compat, CT()
 	if (C.InCombat and C.InCombat()) or (T and T.current) then
@@ -413,6 +498,16 @@ end
 function DT.GrindPick(level, side, spot, note)
 	local Dg = D()
 	if type(level) ~= "number" or not side or not (on() and codexLoaded() and Dg.List and Dg.BestAt) then return nil end
+	if side == "A" and Dg.DeparturePlan and ns.Get("dungeons.routePreparation") then
+		if ns.Compat.InCombat() then return nil end
+		-- Grind advice and the card use the same bounds and ranking. Include
+		-- previously shown cards because the line stays with the grind step.
+		local pick = routeCandidates(level, "any")[1]
+		if not pick then return nil end
+		pick.text = pick.phase == "ready" and format(L["Ready to leave for %s"], pick.name)
+			or format(L["Prepare for %s · Nearby pickups: %d"], pick.name, pick.take)
+		return pick
+	end
 	local here = continent(spot and spot.map)
 	local wc, wx, wy = world(spot)
 	local list = {}
@@ -420,6 +515,7 @@ function DT.GrindPick(level, side, spot, note)
 		local from, top = d.floor or d.minLevel, d.maxLevel or d.minLevel
 		local q = d.quests
 		if d.kind == "dungeon" and from and level >= from and level <= top
+			and (not Dg.AutomaticDungeon or Dg.AutomaticDungeon(d, side))
 			and ((q[side] or 0) > 0 or ((q.A or 0) == 0 and (q.H or 0) == 0))
 			and not (Dg.EnemyCapital and Dg.EnemyCapital(d.key, side)) then
 			local best = math.max(Dg.BestAt(d.key) or from, from)
@@ -558,6 +654,33 @@ ns.RegisterEvent("QUEST_TURNED_IN", function(_, questID)
 	local id = tonumber(questID)
 	if id then ns.After(DELAY, function() DT.Check(nil, "turnin", id) end) end
 end)
+
+-- Tell the player as soon as a quest-giver window is opened, regardless of
+-- which leveling guide is active.  QUEST_DETAIL covers NPCs that skip the
+-- greeting panel; the signature suppresses repeated journal refreshes.
+for _, event in ipairs({ "QUEST_GREETING", "GOSSIP_SHOW", "QUEST_DETAIL" }) do
+	ns.RegisterEvent(event, function()
+		ns.After(0, function() nearbyDungeonQuests(event) end)
+	end)
+end
+ns.RegisterEvent("QUEST_FINISHED", function() offeredDungeonKey = nil end)
+ns.RegisterEvent("GOSSIP_CLOSED", function() offeredDungeonKey = nil end)
+
+-- The journal can update repeatedly for one accept. Sample the settled
+-- log once, and never load the Codex just because the guide moved.
+local scheduled
+local function routeChanged()
+	if scheduled or not on() or not ns.Get("dungeons.routePreparation") or not codexLoaded() or player().faction ~= "Alliance" then return end
+	scheduled = true
+	ns.After(DELAY, function()
+		scheduled = false
+		DT.Check(nil, "route")
+	end)
+end
+ns.RegisterEvent("QUEST_ACCEPTED", routeChanged)
+ns.RegisterEvent("QUEST_REMOVED", routeChanged)
+ns.RegisterEvent("ZONE_CHANGED_NEW_AREA", routeChanged)
+ns.On("STEP_CHANGED", routeChanged)
 
 ns.RegisterEvent("PLAYER_REGEN_ENABLED", retry)
 ns.On("HEADS_UP_HIDDEN", retry)

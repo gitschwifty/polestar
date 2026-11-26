@@ -474,10 +474,10 @@ local BUILTIN = {
 		-- character has not answered one by one (Discovery > Dungeons, the guide window's question).
 		-- Not shown while dungeons in the route are held back (ns.dungeonRoute: GuideDungeons lists none).
 		{ kind = "dropdown", key = "behavior.dungeons", label = L["Dungeons in my route"], new = "0.4.0",
-			help = L["Leveling guides can take you through the dungeons on your way, for a group of five: they pick up the quests on stops they make anyway, send you to the door at the right level and hand the quests in after. Skip them: the solo route. Ask me: the guide asks at each dungeon. Discovery, Dungeons changes one."],
-			choices = { { value = "skip", label = L["Skip them"] }, { value = "ask", label = L["Ask me"] }, { value = "run", label = L["Run them"] } },
+			help = L["Prepare along the way: Alliance guides collect convenient dungeon quests and offer a departure point. Skip them keeps the outdoor route. Ask me asks before preparing each dungeon. Discovery, Dungeons changes one."],
+			choices = { { value = "prepare", label = L["Prepare along the way"] }, { value = "skip", label = L["Skip them"] }, { value = "ask", label = L["Ask me"] }, { value = "run", label = L["Run them"] } },
 			search = "dungeon, dungeons, instance, group, run, deadmines, wailing caverns, zul'farrak, blackrock depths",
-			needs = function() local E = ns.Engine; return ns.dungeonRoute and E and E.GuideDungeons and next(E.GuideDungeons()) ~= nil end },
+			needs = function() local E = ns.Engine; return E and E.DungeonRouteOn and E.DungeonRouteOn() and E.GuideDungeons and next(E.GuideDungeons()) ~= nil end },
 	} },
 	{ page = GUIDE, tab = L["Automation"], section = L["Guides"], controls = {
 		{ kind = "toggle", key = "behavior.autoSelectGuide", label = L["Pick a guide for me"], help = L["Opens the suggested guide when no tab is open."], search = "auto guide, choose guide, suggested guide" },

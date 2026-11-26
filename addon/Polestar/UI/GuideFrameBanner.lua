@@ -136,6 +136,8 @@ ns.UI.GuideFrame.Part(function(GF)
 		local view = GF.View()
 		local E = Engine()
 		local g = E and E.GetGuide and E.GetGuide()
+		local dungeonRoute = ns.dungeonRoute
+		if E and E.DungeonRouteOn then dungeonRoute = E.DungeonRouteOn() end
 		-- On the way to a nearby service, a dungeon or a trainer (Nav.StartTrip): the way back first.
 		local t = navTrip()
 		if t then return "trip", t end
@@ -162,10 +164,10 @@ ns.UI.GuideFrame.Part(function(GF)
 		if gq then return "group", { quest = gq, title = gtitle } end
 		-- A dungeon in the route not answered yet (Engine.DungeonQuestion): the guide waits and asks.
 		-- None of the dungeon notices while dungeons in the route are held back (ns.dungeonRoute).
-		local dq = ns.dungeonRoute and E and E.DungeonQuestion and E.DungeonQuestion()
+		local dq = dungeonRoute and E and E.DungeonQuestion and E.DungeonQuestion()
 		if dq then return "dungeon", dq end
 		-- After "No group? Skip it": the quests kept in the log, until closed.
-		if ns.dungeonRoute and notices.dungeonKept then return "dungeonKept", notices.dungeonKept end
+		if dungeonRoute and notices.dungeonKept then return "dungeonKept", notices.dungeonKept end
 		local k = notices.stepSkip
 		if k and g ~= nil and g.id == k.guideId and (not view or view.index ~= k.step) then return "stepSkip", k end
 		local s = notices.skipped
@@ -173,10 +175,10 @@ ns.UI.GuideFrame.Part(function(GF)
 		local a = E and awayNotice(E, g)
 		if a then return "away", a end
 		-- At a chosen dungeon's run, until inside: "No group? Skip it"; a few steps before it: start looking for a group.
-		local dr = ns.dungeonRoute and E and E.DungeonRun and E.DungeonRun()
+		local dr = dungeonRoute and E and E.DungeonRun and E.DungeonRun()
 		local C = ns.Compat
 		if dr and not (C and C.IsInInstance and C.IsInInstance()) then return "dungeonRun", dr end
-		local ds = ns.dungeonRoute and E and E.DungeonSoon and E.DungeonSoon()
+		local ds = dungeonRoute and E and E.DungeonSoon and E.DungeonSoon()
 		if ds and notices.soonSeen ~= ds.map then return "dungeonSoon", ds end
 		-- The live step's accepts would not fit in the quest log (Core/RoutePlan.lua).
 		local lo = g ~= nil and view and E.GetLiveStep and view.index == E.GetLiveStep() and ns.RoutePlan and ns.RoutePlan.LogOverflow()
@@ -414,8 +416,8 @@ ns.UI.GuideFrame.Part(function(GF)
 		elseif kind == "dungeonSoon" then
 			-- A chosen dungeon's run a few steps ahead (Engine.DungeonSoon): time to find a group.
 			banner.Icon:SetTexture(Theme.Media("icon-dungeon"))
-			banner.Text:SetText(n.steps == 1 and string.format(L["%s next: start looking for a group."], n.name or "")
-				or string.format(L["%s in %d steps: start looking for a group."], n.name or "", n.steps or 0))
+			banner.Text:SetText(n.steps == 1 and string.format(L["Dungeon departure point next: %s."], n.name or "")
+				or string.format(L["Dungeon departure point in %d steps: %s."], n.steps or 0, n.name or ""))
 			banner.Jump:Hide()
 			banner.Close:Show()
 			local h = floor(9 + banner.Text:GetStringHeight() + 9 + 0.5)
@@ -486,11 +488,16 @@ ns.UI.GuideFrame.Part(function(GF)
 			placeLink(banner.Later, L["Skip it"], w + 10, -4)
 			banner.Close:Hide()
 		elseif kind == "dungeonRun" then
-			-- At a chosen dungeon's run, outside: no group found, the solo route goes on.
+			-- The route's departure point: review readiness without assuming a run.
 			banner.Icon:SetTexture(Theme.Media("icon-dungeon"))
-			banner.Text:SetText(string.format(L["%s: a group of five runs it in about an hour."], n.name or "") .. "\n"
-				.. L["No group? Skip it: the guide goes on with the solo route, and its quests stay in your log."])
-			placeLink(banner.Jump, L["No group? Skip it"], 0, -4)
+			local D = ns.Dungeons
+			local key = D and D.ForMap and D.ForMap(n.map)
+			local plan = key and D.DeparturePlan and D.DeparturePlan(key)
+			local ready = plan and plan.phase == "ready"
+			banner.Text:SetText(string.format(ready and L["Ready to depart: %s."] or L["Dungeon departure point: %s."], n.name or "") .. "\n"
+				.. L["Review your quests or start the dungeon guide. Skipping this run keeps its quests in your log."])
+			local w = placeLink(banner.Jump, plan and plan.phase == "prepare" and L["Prepare quests"] or ready and L["Start dungeon guide"] or L["Review dungeon"], 0, -4)
+			placeLink(banner.Later, L["Skip this run"], w + 10, -4)
 			banner.Close:Hide()
 		elseif kind == "stepSkip" then
 			banner.Icon:SetTexture(Theme.Media("skip"))
@@ -712,9 +719,12 @@ ns.UI.GuideFrame.Part(function(GF)
 		elseif kind == "dungeon" then
 			if E and E.ChooseDungeon then E.ChooseDungeon(n.map, true) end
 		elseif kind == "dungeonRun" then
-			-- The quests it keeps in the log are named once, until closed.
-			local kept = E and E.SkipDungeon and E.SkipDungeon(n.map)
-			if kept and #kept > 0 then notices.dungeonKept = { map = n.map, titles = kept } end
+			local D = ns.Dungeons
+			local key = D and D.ForMap and D.ForMap(n.map)
+			local plan = key and D.DeparturePlan and D.DeparturePlan(key)
+			if plan and plan.phase == "prepare" and D.PrepareRun then D.PrepareRun(key, plan.selected)
+			elseif plan and plan.phase == "ready" and D.StartRun then D.StartRun(key)
+			elseif key and D.Open then D.Open(key) end
 		elseif kind == "stepSkip" then
 			notices.stepSkip = nil
 			if E and E.Unskip then E.Unskip(n.step) end
@@ -786,6 +796,10 @@ ns.UI.GuideFrame.Part(function(GF)
 			GF.Layout()
 		elseif kind == "dungeon" then
 			if E and E.ChooseDungeon then E.ChooseDungeon(n.map, false) end
+			GF.Layout()
+		elseif kind == "dungeonRun" then
+			local kept = E and E.SkipDungeon and E.SkipDungeon(n.map)
+			if kept and #kept > 0 then notices.dungeonKept = { map = n.map, titles = kept } end
 			GF.Layout()
 		elseif kind == "lost" then
 			if E and E.AnswerLost then E.AnswerLost(n.quest, "skip") end

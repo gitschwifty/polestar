@@ -16,6 +16,8 @@ local ok, err = ns.RegisterOptions({
 	controls = {
 		{ kind = "toggle", key = "dungeons.enabled", label = ENCOUNTER_JOURNAL or L["Dungeons"],
 			help = L["A page per dungeon and raid: every quest with where to get it, its chain and rewards, the bosses and the entrance."] },
+		{ kind = "toggle", key = "dungeons.routePreparation", label = L["Prepare for dungeons while leveling (Alliance)"],
+			help = L["Suggest dungeon quests near your leveling route and offer the entrance guide when you carry quests for the run. Dungeons set to Skip stay off your route."] },
 		{ kind = "toggle", key = "dungeons.headsUp", label = L["Tell me when a dungeon opens up"], child = true, disabled = function() return not ns.Get("dungeons.enabled") end,
 			help = L["When a level-up opens a dungeon's quests to this character, a card on the guide window says so, once per dungeon, with a button that picks up its quests in a new tab. On a step that grinds to a level, a line under it names a dungeon at your level and its quests."] },
 	},
@@ -49,13 +51,13 @@ local CHOICES = { { value = "all", label = L["As for all dungeons"] }, { value =
 local HELP = L["Run it: the leveling guide picks up its quests on the way and takes you to the door. Skip it: the guide keeps to the solo route. As for all dungeons: Guide, Automation, Dungeons in my route answers."]
 local rowFor = {} -- map -> true once its row is registered
 local function routeRows()
-	if not ns.dungeonRoute then return end
 	local E = ns.Engine
+	if not (E and E.DungeonRouteOn and E.DungeonRouteOn()) then return end
 	local have = E and E.GuideDungeons and E.GuideDungeons() or {}
 	local controls = {}
 	for _, d in ipairs(ROUTE) do
 		local map, name = d[1], d[2]
-		if have[map] and not rowFor[map] then
+		if (have[map] or (ns.CharState().dungeons or {})[map] ~= nil) and not rowFor[map] then
 			rowFor[map] = true
 			controls[#controls + 1] = { kind = "dropdown", help = HELP, choices = CHOICES,
 				label = function() return ns.Names and ns.Names.Instance and ns.Names.Instance(map) or name end,
@@ -70,6 +72,7 @@ local function routeRows()
 	local done, why = ns.RegisterOptions({ page = L["Discovery"], tab = L["Dungeons"], section = L["Dungeons in leveling guides"], controls = controls })
 	if not done and geterrorhandler then geterrorhandler()(why) end
 end
+ns.On("DUNGEON_ANSWERED", routeRows)
 ns.OnLogin(routeRows)
 ns.On("GUIDES_REGISTERED", function() if ns.IsLoggedIn() then routeRows() end end)
 

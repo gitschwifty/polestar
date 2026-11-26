@@ -1627,7 +1627,8 @@ GF.Part(function(GF)
 	-- the dungeon's key | nil.
 	local function pickupKey(guide)
 		local lk, Dg = guide and guide.lookup, ns.Dungeons
-		if not (lk and lk.kind == "pickup" and Dg and Dg.HandinPlan and UI.DungeonsSection) then return nil end
+		if not (lk and (lk.kind == "pickup" or lk.kind == "prepare" or lk.kind == "run")
+			and Dg and Dg.HandinPlan and UI.DungeonsSection) then return nil end
 		local plan = Dg.HandinPlan(lk.id)
 		if not plan or #plan.hand + #plan.unfinished + #plan.inside + #plan.unplaced == 0 then return nil end
 		return lk.id
