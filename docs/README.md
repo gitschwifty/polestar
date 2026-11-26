@@ -7,6 +7,9 @@ and maintainers who release. Paths are from the repository root.
 
 ## The docs
 
+Local Alliance routing work: [nearby quests, dungeon departures, and the
+XP-funded outdoor omissions](ALLIANCE_ROUTING.md).
+
 | Doc | Reader | What it answers |
 |---|---|---|
 | [README.md](../README.md) | players, everyone | What Polestar is, how to install it, what it does, where to go next |
