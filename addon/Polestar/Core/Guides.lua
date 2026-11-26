@@ -1138,6 +1138,7 @@ function ns.RegisterGuide(def)
 	end
 	h.stepCount = deferred and def.stepCount or #def.steps
 	headers[id] = h
+	if ns.IsLoggedIn() then ns.Fire("GUIDE_REGISTERED", id) end
 	return true
 end
 
@@ -1687,6 +1688,7 @@ function Guides.Replace(id, g2)
 	if not (guides[id] and type(g2) == "table" and g2.id == id and type(g2.steps) == "table") then return false end
 	guides[id] = g2
 	if headers[id] then headers[id].stepCount = #g2.steps end
+	if ns.IsLoggedIn() then ns.Fire("GUIDE_REGISTERED", id) end
 	return true
 end
 
