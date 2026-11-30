@@ -73,9 +73,10 @@ const CLIENT = String.raw`
 		visible, pings, q.target = {}, {}, false
 		for _, u in ipairs({ ... }) do visible[u.name] = u end
 	end
-	local function click(button)
+	-- A right click targets and pings for the group; a left click only targets (and marks).
+	local function click(button, mouse)
 		local before = #q.ran
-		if button == PolestarTargetButton then q.mouseClick(button) else q.keyClick(button) end
+		q.mouseClick(button, mouse or "RightButton")
 		assert(#q.ran == before + 1, "each press must dispatch exactly one macro")
 		return { name = q.target and q.target.name or false, mark = q.target and q.target.mark or 0,
 			pings = #pings, macro = q.ran[#q.ran][2] }
@@ -101,7 +102,6 @@ const CLIENT = String.raw`
 	end
 	Polestar.Set("behavior.whileHereStepKey", true)
 	set("markTarget", true)
-	set("pingTarget", true)
 	-- The single cycling button (beside the target list it hides and only answers its key).
 	set("targetSimple", true)
 `;
@@ -116,7 +116,7 @@ function outcome(row) {
 }
 
 for (const button of ['PolestarTargetButton', 'PolestarStepButton']) {
-	test(`${button}: fallback marks and pings follow the acquired unit, including neutral NPCs`, () => {
+	test(`${button}: a right click's fallback marks and pings follow the acquired unit, including neutral NPCs`, () => {
 		const rows = run(`
 			setup()
 			world(unit("Skeletal Fiend", true)); emit(click(${button}))
@@ -143,7 +143,7 @@ for (const button of ['PolestarTargetButton', 'PolestarStepButton']) {
 		]);
 	});
 
-	test(`${button}: custom icons and marks disabled retain each fallback's ping policy`, () => {
+	test(`${button}: custom icons and marks disabled keep each fallback's ping on the right click`, () => {
 		const rows = run(`
 			set("markMob", "6"); set("markNpc", "4"); setup()
 			world(unit("Skeletal Fiend", true)); emit(click(${button}))
@@ -196,7 +196,7 @@ for (const button of ['PolestarTargetButton', 'PolestarStepButton']) {
 	});
 }
 
-test('fallbacks honor solo, party, and raid marking rights and preserve existing icons', () => {
+test('fallbacks honor solo, party, and raid marking rights and preserve existing icons; the right click always pings', () => {
 	const rows = run(`
 		setup()
 		for _, group in ipairs({ "solo", "party", "party-leader", "raid", "raid-leader", "raid-assistant" }) do
@@ -212,22 +212,39 @@ test('fallbacks honor solo, party, and raid marking rights and preserve existing
 		for (const marked of [0, 5]) {
 			const mob = group === 'raid' ? marked : group === 'party' && marked ? marked : 8;
 			const npc = group === 'raid' ? marked : group === 'party' && marked ? marked : 1;
-			expected.push(['Skeletal Fiend', mob, group === 'raid' ? 0 : 1], ['Madame Eva', npc, group === 'raid' ? 0 : 1]);
+			expected.push(['Skeletal Fiend', mob, 1], ['Madame Eva', npc, 1]);
 		}
 	}
 	assert.deepEqual(rows.map(outcome), expected);
+});
+
+test('a left click targets and marks but never pings, on the button and the step key alike', () => {
+	const rows = run(`
+		setup()
+		for _, button in ipairs({ PolestarTargetButton, PolestarStepButton }) do
+			world(unit("Skeletal Fiend", true)); emit(click(button, "LeftButton"))
+			world(unit("Madame Eva")); emit(click(button, "LeftButton"))
+			world(unit("Skeletal Fiend", true)); emit(click(button, "RightButton"))
+		end
+	`);
+	assert.deepEqual(rows.map(outcome), [
+		['Skeletal Fiend', 8, 0], ['Madame Eva', 1, 0], ['Skeletal Fiend', 8, 1],
+		['Skeletal Fiend', 8, 0], ['Madame Eva', 1, 0], ['Skeletal Fiend', 8, 1],
+	]);
+	assert.deepEqual(rows.map((r) => r.macro.includes('/ping')), [false, false, true, false, false, true]);
 });
 
 test('mixed macros freeze in combat and apply pending changes after combat', () => {
 	const [during, after] = run(`
 		setup()
 		local t, s = PolestarTargetButton, PolestarStepButton
-		local oldT, oldS = t:GetAttribute("macrotext"), s:GetAttribute("macrotext")
+		local function both(b) return b:GetAttribute("macrotext") .. "|" .. b:GetAttribute("macrotext2") end
+		local oldT, oldS = both(t), both(s)
 		q.combat(true)
 		set("markMob", "6"); set("markNpc", "4")
 		world(unit("Skeletal Fiend", true)); local a = click(t)
 		world(unit("Skeletal Fiend", true)); local b = click(s)
-		emit({ a, b, t:GetAttribute("macrotext") == oldT, s:GetAttribute("macrotext") == oldS })
+		emit({ a, b, both(t) == oldT, both(s) == oldS })
 		q.combat(false); stub.runTimers()
 		world(unit("Madame Eva")); a = click(t)
 		world(unit("Madame Eva")); b = click(s)
@@ -280,7 +297,73 @@ test('uniform target macros retain their existing command sequence', () => {
 	`);
 	for (const row of rows) {
 		assert.deepEqual(outcome(row), ['Boar', 8, 1]);
-		assert.equal(row.macro, '/cleartarget [nocombat]\n/targetexact Wolf\n/cleartarget [dead]\n'
+		assert.equal(row.macro, '/cleartarget [nocombat][dead]\n/targetexact Wolf\n/cleartarget [dead]\n'
 			+ '/targetexact [noexists] Boar\n/cleartarget [dead]\n/ping [@target]\n/tm [@target,harm,nodead] !8');
 	}
+});
+
+test('in combat, a dead target is cleared before acquiring the next living mob while a living target with no match is kept (#3006)', () => {
+	const rows = run(`
+		q.step({ { t = "kill", target = "Wolf" }, { t = "kill", target = "Boar" } })
+		q.combat(true)
+		for _, button in ipairs({ PolestarTargetButton, PolestarStepButton }) do
+			world(unit("Boar", true)); q.target = unit("Dead Mob", true, 0, true); emit(click(button))
+			world(unit("Wolf", true)); q.target = unit("Dead Mob", true, 0, true); emit(click(button))
+			world(); q.target = unit("Dead Mob", true, 0, true); emit(click(button))
+			world(); q.target = unit("Living Opponent", true); emit(click(button))
+		end
+	`);
+	assert.deepEqual(rows.map(outcome), [
+		['Boar', 8, 1], ['Wolf', 8, 1], [false, 0, 0], ['Living Opponent', 8, 1],
+		['Boar', 8, 1], ['Wolf', 8, 1], [false, 0, 0], ['Living Opponent', 8, 1],
+	]);
+});
+
+test('the target button names a clicked While you\'re here pick-up\'s NPC first, with the NPC icon', () => {
+	const rows = run(`
+		local function aim(waypoint, goals)
+			shown = {
+				{ t = "accept", npcName = "Demar Brant", quest = 9, step = 30, index = 2, status = "active" },
+				{ t = "kill", subject = "Roosting Duskbat", step = 31, index = 1, status = "active" },
+			}
+			q.engine.waypoint = waypoint
+			q.step(goals)
+		end
+		-- Not clicked: the step's NPC, then the row's mob; the pick-up is not named.
+		aim(nil, { { t = "talk", npcName = "Scout Bolain" } })
+		world(unit("Scout Bolain"), unit("Demar Brant")); emit(click(PolestarTargetButton))
+		-- Clicked: its NPC before the step's NPC and the row's mob.
+		aim({ stepIndex = 30, goalIndex = 2 }, { { t = "talk", npcName = "Scout Bolain" } })
+		world(unit("Scout Bolain"), unit("Demar Brant")); emit(click(PolestarTargetButton))
+		-- And before the step's own mobs.
+		aim({ stepIndex = 30, goalIndex = 2 }, { { t = "kill", target = "Skeletal Fiend" } })
+		world(unit("Skeletal Fiend", true), unit("Demar Brant")); emit(click(PolestarTargetButton))
+		world(unit("Skeletal Fiend", true)); emit(click(PolestarTargetButton))
+	`);
+	assert.deepEqual(rows.map(outcome), [
+		['Scout Bolain', 1, 1], ['Demar Brant', 1, 1], ['Demar Brant', 1, 1], ['Skeletal Fiend', 8, 1],
+	]);
+});
+
+test('the target button puts nearby mobs before a far step NPC after the clicked pick-up', () => {
+	const [near, far, fallback] = run(`
+		Polestar.Set("behavior.whileHereRadius", 300)
+		shown = {
+			{ t = "accept", npcName = "Demar Brant", quest = 9, step = 30, index = 2, status = "active" },
+			{ t = "kill", subject = "Roosting Duskbat", step = 31, index = 1, status = "active" },
+		}
+		q.engine.waypoint = { stepIndex = 30, goalIndex = 2 }
+		local goals = { { t = "talk", npcName = "Scout Bolain", map = 9000, x = 92, y = 92 } }
+		q.player.wx, q.player.wy = -840, -840
+		q.step(goals)
+		emit(B.TargetNames(nil, nil, true, true))
+		q.player.wx, q.player.wy = 0, 0
+		q.step(goals)
+		emit(B.TargetNames(nil, nil, true, true))
+		world(unit("Scout Bolain"), unit("Roosting Duskbat", true))
+		emit(click(PolestarTargetButton))
+	`);
+	assert.deepEqual(near, ['Demar Brant', 'Scout Bolain', 'Roosting Duskbat']);
+	assert.deepEqual(far, ['Demar Brant', 'Roosting Duskbat', 'Scout Bolain']);
+	assert.deepEqual(outcome(fallback), ['Roosting Duskbat', 8, 1]);
 });

@@ -28,6 +28,16 @@ local function rows()
 	end
 	return out
 end
+-- The rows' right-click macros (macrotext2): the same names and marks with the ping.
+local function pinged()
+	local out = {}
+	for i, r in ipairs(B.rows) do
+		if r:IsShown() then
+			out[#out + 1] = { r.Name:GetText(), r.Note:GetText(), r:GetAttribute("macrotext2"), r.npc or false }
+		end
+	end
+	return out
+end
 local function macro() return t:GetAttribute("macrotext") end
 -- A row's face (the creature id its model drew, a portrait, or false) and
 -- the crosshair behind it: green while a living one is close, else red.
@@ -66,9 +76,9 @@ fn run(script: &str) -> Vec<Value> {
 	run_with(script, "")
 }
 
-const VERMIN: &str = "/cleartarget [nocombat]\n/targetexact Kobold Vermin\n/cleartarget [dead]";
-const WORKER: &str = "/cleartarget [nocombat]\n/targetexact Kobold Worker\n/cleartarget [dead]";
-const LABORER: &str = "/cleartarget [nocombat]\n/targetexact Kobold Laborer\n/cleartarget [dead]";
+const VERMIN: &str = "/cleartarget [nocombat][dead]\n/targetexact Kobold Vermin\n/cleartarget [dead]";
+const WORKER: &str = "/cleartarget [nocombat][dead]\n/targetexact Kobold Worker\n/cleartarget [dead]";
+const LABORER: &str = "/cleartarget [nocombat][dead]\n/targetexact Kobold Laborer\n/cleartarget [dead]";
 
 #[test]
 fn target_list_a_row_per_name_with_its_id_and_drop_and_its_own_macro() {
@@ -170,7 +180,7 @@ fn target_list_rows_follow_the_step_and_wait_for_the_end_of_a_fight() {
 		emit({ #rows(), t:IsShown() })
 	"#);
 	assert_eq!(out[0], 3, "no secure change in combat");
-	assert_eq!(out[1], json!([["Defias Thug", "", "/cleartarget [nocombat]\n/targetexact Defias Thug\n/cleartarget [dead]", 38]]));
+	assert_eq!(out[1], json!([["Defias Thug", "", "/cleartarget [nocombat][dead]\n/targetexact Defias Thug\n/cleartarget [dead]", 38]]));
 	assert_eq!(out[2], json!([0, false]));
 }
 
@@ -352,6 +362,61 @@ fn target_list_without_a_model_a_close_mob_shows_its_own_portrait_else_the_cross
 	);
 	assert_eq!(out[0], json!([false, "red"]), "no id: no model, the crosshair alone");
 	assert_eq!(out[1], json!(["portrait:Kobold Vermin", "green"]));
+}
+
+// RedeemedRiku (#2849): where a Target List model intersects the paper doll,
+// the character's model can lose a rectangle. Use the normal portrait fallback
+// only for that row, while leaving the button and disjoint models in place.
+#[test]
+fn target_list_uses_flat_fallback_only_where_the_character_model_overlaps() {
+	let out = run_with(
+		r#"
+		kobolds()
+		q.target = { name = "Kobold Vermin" }
+		stub.fire("PLAYER_TARGET_CHANGED")
+		stub.runTimers()
+		for i, r in ipairs(B.rows) do
+			r.Face.x, r.Face.y = 120 + 35 * (i - 1), 50
+			r.Face:SetSize(20, 20)
+		end
+		emit(faces())
+		-- The addon may load the Character UI after Polestar. Its model is
+		-- parented to the paper doll, so closing the pane also hides the model.
+		stub.cascadeVisibility = true
+		local pane = CreateFrame("Frame", "PaperDollFrame", UIParent)
+		pane:Hide()
+		local model = CreateFrame("PlayerModel", "CharacterModelFrame", pane)
+		model:SetSize(10, 10)
+		model:SetScale(2)
+		model.x, model.y = 65, 27
+		stub.fire("ADDON_LOADED", "Blizzard_CharacterFrame")
+		q.combat(true)
+		pane:Show()
+		stub.runTimers()
+		emit({ faces(), B.rows[1]:IsShown(), B.rows[1]:GetAttribute("macrotext") })
+		q.combat(false)
+		-- The paper doll can move while shown (e.g. another UI panel opens).
+		model.x = 82
+		stub.RunScript(model, "OnUpdate", 0.05)
+		stub.runTimers()
+		emit(faces())
+		-- Move a third portrait into the model: placement alone repaints it.
+		B.rows[3].Face.x = 172
+		Polestar.Fire("QUEST_BUTTONS_PLACED")
+		stub.runTimers()
+		emit(faces())
+		pane:Hide()
+		stub.runTimers()
+		emit(faces())
+	"#,
+		MODELS,
+	);
+	let restored = json!([[6, "green"], [257, "red"], [80, "red"]]);
+	assert_eq!(out[0], restored);
+	assert_eq!(out[1], json!([[["portrait:Kobold Vermin", "green"], [257, "red"], [80, "red"]], true, VERMIN]));
+	assert_eq!(out[2], json!([[6, "green"], [false, "red"], [80, "red"]]));
+	assert_eq!(out[3], json!([[6, "green"], [false, "red"], [false, "red"]]));
+	assert_eq!(out[4], restored);
 }
 
 // Fitz on the 0.4.0 preview: every row of the Redridge gnolls showed the red crosshair. SetCreature draws a creature
@@ -838,15 +903,15 @@ fn target_list_names_the_step_s_npcs_when_it_has_no_mob_with_the_npc_mark_and_th
 	let out = run_with(
 		r#"
 		set("markTarget", true)
-		set("pingTarget", true)
+		-- The right click pings; the left click never does.
 		q.step({
 			{ t = "turnin", quest = 9, npc = 240, npcName = "Marshal Dughan" },
 			{ t = "talk", npc = 241, npcName = "Gryan Stoutmantle" },
 		})
-		emit(rows())
+		emit(pinged())
 		kobolds()
-		local r = rows()
-		emit({ #r, r[1][1], r[1][3] })
+		local r = pinged()
+		emit({ #r, r[1][1], r[1][3], rows()[1][3] })
 	"#,
 		"SLASH_PING1 = \"/ping\"",
 	);
@@ -854,12 +919,16 @@ fn target_list_names_the_step_s_npcs_when_it_has_no_mob_with_the_npc_mark_and_th
 	assert_eq!(
 		out[0],
 		json!([
-			["Marshal Dughan", "", format!("/cleartarget [nocombat]\n/targetexact Marshal Dughan\n/cleartarget [dead]\n/ping [@target]\n{npc_mark}"), 240],
-			["Gryan Stoutmantle", "", format!("/cleartarget [nocombat]\n/targetexact Gryan Stoutmantle\n/cleartarget [dead]\n/ping [@target]\n{npc_mark}"), 241]
+			["Marshal Dughan", "", format!("/cleartarget [nocombat][dead]\n/targetexact Marshal Dughan\n/cleartarget [dead]\n/ping [@target]\n{npc_mark}"), 240],
+			["Gryan Stoutmantle", "", format!("/cleartarget [nocombat][dead]\n/targetexact Gryan Stoutmantle\n/cleartarget [dead]\n/ping [@target]\n{npc_mark}"), 241]
 		]),
-		"no mob: the step's NPCs, each row with the NPC's mark and, with Ping on, the ping (#2036: NPCs are pinged too)"
+		"no mob: the step's NPCs, each row's right click with the NPC's mark and the ping (#2036: NPCs are pinged too)"
 	);
-	assert_eq!(out[1], json!([3, "Kobold Vermin", format!("{VERMIN}\n/ping [@target]\n/tm [@target,harm,nodead] !8")]), "mobs: the mob's mark, and the ping");
+	assert_eq!(
+		out[1],
+		json!([3, "Kobold Vermin", format!("{VERMIN}\n/ping [@target]\n/tm [@target,harm,nodead] !8"), format!("{VERMIN}\n/tm [@target,harm,nodead] !8")]),
+		"mobs: the right click has the mob's mark and the ping, the left click the mark alone"
+	);
 }
 
 #[test]
@@ -1187,7 +1256,7 @@ fn target_list_a_step_s_npc_and_while_you_re_here_mobs_each_row_with_its_own_kin
 			"{TONES}{}",
 			r#"
 		set("markTarget", true)
-		set("pingTarget", true)
+		-- The right click pings; the left click never does.
 		local shown = {}
 		q.Engine.GetWhileHereList = function() return shown end
 		q.Engine.AlongGoal = function(s, g)
@@ -1199,7 +1268,7 @@ fn target_list_a_step_s_npc_and_while_you_re_here_mobs_each_row_with_its_own_kin
 		shown = { { t = "kill", subject = "Bluegill Murloc", step = 41, index = 1, status = "active", raw = { npc = 1024 } } }
 		Polestar.Fire("WHILE_HERE_CHANGED")
 		stub.runTimers()
-		local r = rows()
+		local r = pinged()
 		emit({ r[1][1], r[1][3], r[2][1], r[2][3] })
 		emit({ tones(1), tones(2) })
 		local kinds = {}
@@ -1217,11 +1286,11 @@ fn target_list_a_step_s_npc_and_while_you_re_here_mobs_each_row_with_its_own_kin
 		out[0],
 		json!([
 			"Marshal Dughan",
-			format!("/cleartarget [nocombat]\n/targetexact Marshal Dughan\n/cleartarget [dead]\n/ping [@target]\n{npc_mark}"),
+			format!("/cleartarget [nocombat][dead]\n/targetexact Marshal Dughan\n/cleartarget [dead]\n/ping [@target]\n{npc_mark}"),
 			"Bluegill Murloc",
-			"/cleartarget [nocombat]\n/targetexact Bluegill Murloc\n/cleartarget [dead]\n/ping [@target]\n/tm [@target,harm,nodead] !8"
+			"/cleartarget [nocombat][dead]\n/targetexact Bluegill Murloc\n/cleartarget [dead]\n/ping [@target]\n/tm [@target,harm,nodead] !8"
 		]),
-		"the NPC first (no place known: near), with its mark; the row's mob after, with the mob's mark; both pinged with Ping on (#2036)"
+		"the NPC first (no place known: near), with its mark; the row's mob after, with the mob's mark; both pinged on the right click (#2036)"
 	);
 	assert_eq!(out[1], json!([["Marshal Dughan", "success", "textDim", false], ["Bluegill Murloc", "danger", "danger", false]]));
 	assert_eq!(out[2], json!(["npc", "mob"]), "each row's click advances its own kind's mark");
@@ -1249,7 +1318,7 @@ const MIXED_FOLDED: &str = r#"
 	local advance = B.AdvanceMark
 	B.AdvanceMark = function(kind) kinds[#kinds + 1] = kind; return advance(kind) end
 "#;
-const MIXED_NAMES: &str = "/cleartarget [nocombat]\n/targetexact Marshal Dughan\n/cleartarget [dead]\n/targetexact [noexists] Bluegill Murloc\n/cleartarget [dead]";
+const MIXED_NAMES: &str = "/cleartarget [nocombat][dead]\n/targetexact Marshal Dughan\n/cleartarget [dead]\n/targetexact [noexists] Bluegill Murloc\n/cleartarget [dead]";
 
 #[test]
 fn target_list_folded_a_step_s_npc_and_a_while_you_re_here_mob_mark_and_advance_the_kind_targeted() {
@@ -1369,11 +1438,11 @@ fn target_list_a_name_that_turns_from_an_npc_goal_into_a_kill_takes_the_mob_s_ma
 			"{TONES}{}",
 			r#"
 		set("markTarget", true)
-		set("pingTarget", true)
+		-- The right click pings; the left click never does.
 		q.step({ { t = "talk", npc = 77, npcName = "Same Name" } })
-		emit({ B.rows[1]:GetAttribute("macrotext"), tones(1) })
+		emit({ B.rows[1]:GetAttribute("macrotext2"), tones(1) })
 		q.step({ { t = "kill", target = "Same Name", npc = 77 } })
-		emit({ B.rows[1]:GetAttribute("macrotext"), tones(1) })
+		emit({ B.rows[1]:GetAttribute("macrotext2"), tones(1) })
 	"#
 		),
 		"SLASH_PING1 = \"/ping\"",
@@ -1381,11 +1450,11 @@ fn target_list_a_name_that_turns_from_an_npc_goal_into_a_kill_takes_the_mob_s_ma
 	assert_eq!(
 		out[0],
 		json!([
-			"/cleartarget [nocombat]\n/targetexact Same Name\n/cleartarget [dead]\n/ping [@target]\n/tm [@target,exists,nodead,nocombat][@target,noharm,nodead] !1",
+			"/cleartarget [nocombat][dead]\n/targetexact Same Name\n/cleartarget [dead]\n/ping [@target]\n/tm [@target,exists,nodead,nocombat][@target,noharm,nodead] !1",
 			["Same Name", "success", "textDim", false]
 		])
 	);
-	assert_eq!(out[1], json!(["/cleartarget [nocombat]\n/targetexact Same Name\n/cleartarget [dead]\n/ping [@target]\n/tm [@target,harm,nodead] !8", ["Same Name", "danger", "danger", false]]));
+	assert_eq!(out[1], json!(["/cleartarget [nocombat][dead]\n/targetexact Same Name\n/cleartarget [dead]\n/ping [@target]\n/tm [@target,harm,nodead] !8", ["Same Name", "danger", "danger", false]]));
 }
 
 // Review of the 0.3.7 rebase: a mob on the list seen to be elite (the target, a nameplate) turns its row's name gold
@@ -1599,27 +1668,28 @@ fn target_list_preview_faces_are_plain_frames_drawn_and_laid_out_by_the_live_lis
 }
 
 // #2036 (on dev-040): the target button marks what it targets by default, a skull on a mob and a star on a friendly
-// NPC, and pings only with Ping on; a row's click follows the same settings for its own kind.
+// NPC; a row's left click follows the same for its own kind and never pings, its right click pings both kinds.
 #[test]
-fn target_list_rows_mark_by_default_a_skull_on_a_mob_and_a_star_on_an_npc_and_ping_only_with_ping_on() {
+fn target_list_rows_mark_by_default_a_skull_on_a_mob_and_a_star_on_an_npc_and_ping_only_on_the_right_click() {
 	let out = run_with(
 		r#"
 		set("markTarget", Polestar.GetDefault("qol.markTarget"))
 		q.step({ { t = "kill", target = "Kobold Vermin", npc = 6 }, { t = "turnin", quest = 9, npc = 240, npcName = "Marshal Dughan" } })
-		local function macros() local out = {} for i, r in ipairs(B.rows) do if r:IsShown() then out[#out + 1] = r:GetAttribute("macrotext") end end return out end
-		emit({ Polestar.GetDefault("qol.markTarget"), Polestar.GetDefault("qol.pingTarget"), macros() })
+		local function macros(attr) local out = {} for i, r in ipairs(B.rows) do if r:IsShown() then out[#out + 1] = r:GetAttribute(attr) end end return out end
+		emit({ Polestar.GetDefault("qol.markTarget"), Polestar.GetDefault("qol.pingTarget") == nil, macros("macrotext"), macros("macrotext2") })
 		q.step({ { t = "talk", npc = 240, npcName = "Marshal Dughan" } })
-		emit(macros())
-		set("pingTarget", true)
-		emit(macros())
+		emit({ macros("macrotext"), macros("macrotext2") })
 	"#,
 		"SLASH_PING1 = \"/ping\"",
 	);
 	let skull = "/tm [@target,harm,nodead] !8";
 	let star = "/tm [@target,exists,nodead,nocombat][@target,noharm,nodead] !1";
-	assert_eq!(out[0], json!([true, false, [format!("{VERMIN}\n{skull}")]]), "mark on and ping off by default: the mob's row with the skull");
-	assert_eq!(out[1], json!([format!("/cleartarget [nocombat]\n/targetexact Marshal Dughan\n/cleartarget [dead]\n{star}")]), "an NPC's row: the star");
-	assert_eq!(out[2], json!([format!("/cleartarget [nocombat]\n/targetexact Marshal Dughan\n/cleartarget [dead]\n/ping [@target]\n{star}")]), "with Ping on, the NPC is pinged too");
+	assert_eq!(out[0][0], json!(true), "mark on by default");
+	assert_eq!(out[0][1], json!(true), "the ping setting is gone");
+	assert_eq!(out[0][2], json!([format!("{VERMIN}\n{skull}")]), "the mob's row with the skull, no ping on the left click");
+	assert_eq!(out[0][3], json!([format!("{VERMIN}\n/ping [@target]\n{skull}")]), "its right click pings");
+	assert_eq!(out[1][0], json!([format!("/cleartarget [nocombat][dead]\n/targetexact Marshal Dughan\n/cleartarget [dead]\n{star}")]), "an NPC's row: the star");
+	assert_eq!(out[1][1], json!([format!("/cleartarget [nocombat][dead]\n/targetexact Marshal Dughan\n/cleartarget [dead]\n/ping [@target]\n{star}")]), "its right click pings the NPC too");
 }
 
 // Compact styles (qol.targetListStyle): slim rows, and portrait tiles in a
@@ -1647,6 +1717,26 @@ local function done(i)
 	return { r.Face.desaturated or false, r.Mark:GetAlpha() < 1 }
 end
 "#;
+
+#[test]
+fn shared_collect_target_tile_counts_down_and_greys_out_when_paid_for() {
+	let out = run(&format!(
+		r#"{COMPACT}
+		set("targetListStyle", "column")
+		local function stock(n)
+			q.step({{ {{ t = "collect", item = 950, itemName = "Candle", quest = 7, oi = 1,
+				progress = {{ cur = n, max = 6, kind = "shared" }},
+				fromNpcs = {{ {{ npc = 257, npcName = "Kobold Worker" }} }} }} }})
+			local r = B.rows[1]
+			r:GetScript("OnEnter")(r)
+			emit({{ r.Count:GetText(), GameTooltip.lines[2], done(1) }})
+			r:GetScript("OnLeave")(r)
+		end
+		stock(3); stock(6)
+	"#
+	));
+	assert_eq!(out, vec![json!(["3", "Candle · 3/6", [false, false]]), json!(["", "Candle · 6/6", [true, true]])]);
+}
 
 #[test]
 fn target_list_style_full_is_the_default_and_unchanged() {
@@ -2131,4 +2221,23 @@ fn target_list_a_fight_s_health_ticks_and_refreshes_with_the_same_counts_repaint
 	// Measured: 0.4.1 made 17,700 calls for the 60 ticks (295 a frame through a fight) and 2,740 for the 10
 	// refreshes; with the rows left alone, 60 and 250 (the rest of the buttons' own work).
 	assert!(health <= 120 && refresh <= 400, "widget calls: 60 health ticks {health} (at most 120), 10 refreshes with the same counts {refresh} (at most 400)");
+}
+
+// imp (#4500): Alcaz Prison's hand-in guide gives More Valuable Than Gold's event line, "Find Mason Connery's
+// Treasure", as a kill on the quest-log line (`logLine`, as Lookup's placed events and the compiled placeholder
+// credits are). The target list offered that text as a creature to target and kill; a quest-log line with no NPC of
+// its own now names nothing, and the step's other names stay.
+#[test]
+fn target_list_a_quest_log_line_names_no_creature_4500() {
+	let out = run(r#"
+		set("guideNameTarget", true)
+		local line = { t = "kill", target = "Find Mason Connery's Treasure", logLine = true, quest = 96337, oi = 1, count = 1 }
+		q.step({ line, { t = "kill", target = "Kobold Vermin", npc = 6, quest = 7, oi = 1 } })
+		local names = {}
+		for i, n in ipairs(B.TargetNames()) do names[i] = n end
+		emit(names)
+		emit({ B.GuideNameMacro(line) or false, (B.GuideNameMacro({ t = "kill", target = "Kobold Vermin", npc = 6 })) ~= nil })
+	"#);
+	assert_eq!(out[0], json!(["Kobold Vermin"]), "only the creature: the quest-log line names none");
+	assert_eq!(out[1], json!([false, true]), "a click on the line's name targets nothing; a creature's still does");
 }

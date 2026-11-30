@@ -81,7 +81,7 @@ local function act(i, g, r)
 	elseif (t == "collect" or t == "buy" or t == "auction") and g.item then
 		w.addItem(g.item, (g.progress and g.progress.max) or 1)
 	elseif t == "goto" then
-		w.moveTo(g.map, g.x, g.y)
+		w.moveTo(g.map, g.x, g.y, g.z)
 	elseif t == "talk" then
 		w.gossip(g.npc); w.close()
 	elseif t == "train" then
@@ -104,7 +104,7 @@ local function act(i, g, r)
 		w.setZone(g.subject, g.subject)
 	elseif t == "die" then
 		-- A deathskip: back alive beside the graveyard's Spirit Healer.
-		w.moveTo(g.map, g.x, g.y)
+		w.moveTo(g.map, g.x, g.y, g.z)
 		stub.fire("PLAYER_UNGHOST")
 	elseif t == "level" then
 		w.setLevel(math.max(w.level, tonumber((g.subject or ""):match("%d+")) or (w.level + 1)))
@@ -122,6 +122,9 @@ local function act(i, g, r)
 	elseif t == "learn" then
 		w.learnSpell(r.spell)
 		w.learnRecipe(r.spell)
+	elseif t == "spec" then
+		-- A specialisation: picked in the window (Engine.ToggleGoal), as a player clicks its row.
+		E.ToggleGoal(i, g.index)
 	elseif t == "craft" then
 		if r.untilSkill then
 			local line = r.skillLine or r.skill
@@ -140,7 +143,7 @@ local function act(i, g, r)
 	elseif t == "explore" then
 		local id = 900000 + i * 100 + g.index
 		w.addArea(r.map, r.x - 1, r.y - 1, r.x + 1, r.y + 1, id)
-		w.moveTo(r.map, r.x, r.y)
+		w.moveTo(r.map, r.x, r.y, r.z)
 		w.explore(id)
 	elseif t == "achieve" then
 		local a = w.achievements[r.achievement]
@@ -175,7 +178,7 @@ while guard < 4000 do
 	-- A vendor check-off beside other work (g.side) is left alone, as by a
 	-- player with nothing to sell: it must never hold the step.
 	for _, g in ipairs(view.goals) do
-		if g.status ~= "done" and g.status ~= "na" and not g.optional and not g.side and g.t ~= "note" then open = g; break end
+		if g.status ~= "done" and g.status ~= "na" and g.status ~= "skipped" and not g.optional and not g.side and g.t ~= "note" then open = g; break end
 	end
 	if need > w.level then
 		w.setLevel(need)

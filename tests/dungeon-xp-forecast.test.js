@@ -17,7 +17,8 @@ C.IsOnQuest = function(id) return id~=2 and id~=3 end
 C.IsQuestReadyForTurnIn = function(id) return id==2 end
 C.IsQuestCompleted = function(id) return id==4 end
 C.IsQuestFailed = function(id) return id==5 end
-local function forecast(mode) return D.RunXP("test",mode,p) end
+local forecastRunXP = D.ForecastRunXP or D.RunXP -- 0.4.3 release patches use the older name
+local function forecast(mode) return forecastRunXP("test",mode,p) end
 ` + script }).emitted;
 }
 
@@ -48,7 +49,7 @@ p.level=59; p.xp=Polestar.Levels.LEVEL_XP[59]-10
 emit(forecast("boosted").high)
 p.level=60
 emit({forecast().low,forecast().high})
-emit(D.RunXP("missing",nil,p)==nil)
+emit(forecastRunXP("missing",nil,p)==nil)
 `);
 	assert.deepEqual(result, [[1,0],[800,1000],10,[0,0],true]);
 });
@@ -64,4 +65,11 @@ UnitLevel=function(unit) return unit=="party2" and 34 or 20 end
 emit(forecast().killHigh)
 `);
 	assert.deepEqual(result, [[51,51],0]);
+});
+
+test('the 0.4.4 forecast leaves the upstream dungeon XP formatter intact', {
+	skip: process.env.POLESTAR_ADDON_DIR && !/## Version: 0\.4\.4\s/.test(require('node:fs').readFileSync(
+		require('node:path').join(process.env.POLESTAR_ADDON_DIR, 'Polestar/Polestar.toc'), 'utf8')),
+}, () => {
+	assert.deepEqual(sample('emit({D.RunXP(5300), forecast().mode})'), [['5k', 'normal']]);
 });

@@ -212,7 +212,9 @@ local function translatedBlob(kind, blob)
 	if not (NAMES_KIND[kind] and localised()) then return nil end
 	local cached = localIndex[kind]
 	if cached and cached.base == blob then return cached.extra end
-	local lines, cursor = {}, {}
+	-- These three catalogues read most of their names pack. The smaller
+	-- catalogues (mounts, rares, etc.) touch only a few rows per chunk.
+	local lines, cursor = {}, { dense = kind == "item" or kind == "npc" or kind == "quest" }
 	for folded, id, quality, st in gmatch(blob, "\2([^\1]*)\1([^,]*),(%d*),(%a?),%d+\n") do
 		local name = localName(kind, tonumber(id), cursor)
 		if name then
@@ -260,7 +262,10 @@ local function guideList()
 			if type(h.zoneName) == "string" then where[#where + 1] = fold(h.zoneName) end
 			if type(zone) == "string" and zone ~= h.zoneName then where[#where + 1] = fold(zone) end
 			if type(h.category) == "string" then where[#where + 1] = fold(h.category) end
-			local sublabel = zone or h.category
+			-- The subtitle's place: the zone where it is a real place (UI.GuidePlace's rule: a leveling guide's, or a
+			-- guide of one faction's), else the category ("Professions · 1-60", never the authoring zone "Azeroth").
+			local cat = type(h.category) == "string" and h.category ~= "" and h.category or "Leveling"
+			local sublabel = (cat == "Leveling" or h.faction) and zone or L[cat]
 			local lo, hi = G.Levels(h)
 			if lo and hi then
 				sublabel = (sublabel and (sublabel .. " \194\183 ") or "") .. lo .. "-" .. hi

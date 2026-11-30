@@ -111,10 +111,19 @@ fn objectives_of(objectives: &V, names: &Names) -> V {
 	let mut out = Vec::new();
 	for o in objectives.items() {
 		let ty = o.get("type");
-		let k = ty.as_str().unwrap_or("event");
+		let mut k = ty.as_str().unwrap_or("event");
+		// A talk the page writes as "Speak with <name>": one whose text is not its NPC's name is the quest log's own
+		// line ("Speak with someone in Ratchet about the Glowing Shard" for Sputtervalve, "Find Shaw's Agent in
+		// Theramore"), kept as one line as an event's is, never "Speak with Speak with …" (#3426).
+		if k == "talk" {
+			let (npc, text) = (names.npc(&nn(o.get("id"))), o.get("text"));
+			if npc.truthy() && text.truthy() && !text.strict_eq(&npc) {
+				k = "event";
+			}
+		}
 		let id = if k == "event" { V::Null } else { nn(o.get("id")) };
 		let mut name = match k {
-			"kill" => names.npc(&id),
+			"kill" | "talk" => names.npc(&id),
 			"item" => names.item(&id),
 			"object" => names.object(&id),
 			_ => V::Null,
@@ -315,6 +324,23 @@ pub struct Levels {
 	pub min: V,
 	pub max: V,
 	pub floor: V,
+}
+
+/// The top of an instance's range before the Group Finder and the named exceptions: the client's
+/// (`max`), unless that is no wider than one level. An instance whose bosses have no level (Forever's
+/// own: Ruins of Lordaeron, The Hall of Thanes) came out as a one-level range (15-15), so "For your
+/// level" dropped it a level past its minimum; its quests' highest level is then the top. That top
+/// never runs past the level cap: Zul'Gurub's level-61 quests made the raid read 60-61 (#4426).
+pub fn range_top(min: &V, max: V, quest_levels: impl Iterator<Item = f64>) -> V {
+	if min.is_nullish() || !(max.is_nullish() || max.num() <= min.num()) {
+		return max;
+	}
+	let top = quest_levels.fold(f64::NEG_INFINITY, f64::max).min(super::instances::MAX_LEVEL);
+	if top > min.num() {
+		V::Num(top)
+	} else {
+		max
+	}
 }
 
 /// A dungeon's range and floor. With a Group Finder row (a dungeon the client's finder lists): the
@@ -996,6 +1022,14 @@ fn build_pages(inp: &JournalInputs, codex: &Codex, warnings: &mut Vec<String>) -
 			if ie.get("A").truthy() {
 				o.set("A", ie.get("A"));
 			}
+			// (the door's floor, Polestar/Dungeons' arrow to the entrance: instances.rs choose_entrance)
+			if ie.get("z").is_num() {
+				o.set("z", ie.get("z"));
+			}
+			// (other ways in open to both sides, the nearer one the arrow's: Polestar/Dungeons' Dungeons.Entrance, #3348)
+			if ie.get("doors").truthy() {
+				o.set("doors", ie.get("doors"));
+			}
 			V::Obj(o)
 		} else {
 			V::Null
@@ -1257,16 +1291,8 @@ fn build_pages(inp: &JournalInputs, codex: &Codex, warnings: &mut Vec<String>) -
 		page.set("kind", if raid { "raid" } else { "dungeon" });
 		page.set("forever", inst.get("forever").truthy());
 		let min_level = if lv.truthy() { first_nn(&[lv.at(1), lv.at(0)]) } else { V::Null };
-		let mut max_level = if lv.truthy() { first_nn(&[lv.at(2), lv.at(1), lv.at(0)]) } else { V::Null };
-		// An instance whose bosses have no level (Forever's own: Ruins of Lordaeron, The Hall of
-		// Thanes) came out as a one-level range (15-15), so "For your level" dropped it a level past
-		// its minimum. Its quests' highest level is then the top of the range.
-		if !min_level.is_nullish() && (max_level.is_nullish() || max_level.num() <= min_level.num()) {
-			let top = quests.iter().map(|q| q.get("level")).filter(|l| l.truthy()).map(|l| l.num()).fold(f64::NEG_INFINITY, f64::max);
-			if top > min_level.num() {
-				max_level = V::Num(top);
-			}
-		}
+		let max_level = if lv.truthy() { first_nn(&[lv.at(2), lv.at(1), lv.at(0)]) } else { V::Null };
+		let max_level = range_top(&min_level, max_level, quests.iter().map(|q| q.get("level")).filter(|l| l.truthy()).map(|l| l.num()));
 		// The client's Group Finder for a dungeon it lists, the named exceptions over it, players'
 		// recorded entries for the floor (`levels_of`).
 		let finder = m.and_then(|m| m.finder.as_ref()).filter(|_| !raid);
@@ -1709,6 +1735,22 @@ mod tests {
 		assert_eq!((mc.min.num(), mc.max.num(), mc.floor.num()), (60.0, 60.0, 60.0));
 	}
 
+	/// #4426: a one-level range takes its quests' highest level as its top, never past the level cap
+	/// (Zul'Gurub: client 60-60, quests up to 61, read "60-61" in the Dungeons window).
+	#[test]
+	fn a_one_level_range_takes_its_quests_top_but_never_past_the_level_cap() {
+		// The Hall of Thanes: bosses with no level (15-15), quests up to 18.
+		assert_eq!(range_top(&V::Num(15.0), V::Num(15.0), [15.0, 18.0, 17.0].into_iter()).num(), 18.0);
+		// Zul'Gurub: 60-60, quests up to 61: stays 60.
+		assert_eq!(range_top(&V::Num(60.0), V::Num(60.0), [60.0, 61.0].into_iter()).num(), 60.0);
+		// A real range is the client's, whatever its quests say.
+		assert_eq!(range_top(&V::Num(44.0), V::Num(54.0), [56.0].into_iter()).num(), 54.0);
+		// No top and quests over the minimum: the quests' top.
+		assert_eq!(range_top(&V::Num(30.0), V::Null, [33.0].into_iter()).num(), 33.0);
+		// No minimum: the client's top as it is.
+		assert!(range_top(&V::Null, V::Null, [33.0].into_iter()).is_nullish());
+	}
+
 	#[test]
 	fn the_recorded_check_warns_on_a_finder_range_players_entries_contradict() {
 		let (f, none) = (finder(15.0, 22.0), V::obj());
@@ -1746,9 +1788,10 @@ mod tests {
 
 	/// The named exceptions Fitz approved, and nothing else: The Hall of Thanes' top of 18 (his in-game check)
 	/// is the only top override, Krol'dok Stronghold's floor of 43 (its only slot in the guides sits at players'
-	/// 25th percentile) the only floor under the rule. A third needs a row here and a reason. The one
-	/// check-only row, Ruins of Lordaeron's overleveledRuns (0.4.1: players' recorded runs above level 25 are
-	/// full clears in a party of five), changes no range or floor.
+	/// 25th percentile) the only floor under the rule. A third needs a row here and a reason. The check-only
+	/// rows, overleveledRuns, change no range or floor: Ruins of Lordaeron (0.4.1: players' recorded runs above
+	/// level 25 are full clears in a party of five) and Wailing Caverns (0.4.2: 16 characters at 30-60, 126 boss
+	/// kills, every one in a party of five).
 	#[test]
 	fn levels_json_holds_exactly_the_two_named_exceptions() {
 		let text = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../../data/codex/levels.json")).unwrap();
@@ -1760,9 +1803,39 @@ mod tests {
 		assert_eq!((hot.get("max").num(), hot.get("floor").is_undef()), (18.0, true), "the only top override");
 		let krol = t.get("kroldok-stronghold");
 		assert_eq!((krol.get("floor").num(), krol.get("max").is_undef()), (43.0, true), "the only floor exception");
-		let checks: Vec<String> = t.keys().iter().map(|k| k.to_string()).filter(|k| t.get(k).get("overleveledRuns") == V::Bool(true)).collect();
-		assert_eq!(checks, ["ruins-of-lordaeron"], "the one check-only row");
-		let ruins = t.get("ruins-of-lordaeron");
-		assert!(ruins.get("max").is_undef() && ruins.get("floor").is_undef(), "check-only: no range or floor");
+		let mut checks: Vec<String> = t.keys().iter().map(|k| k.to_string()).filter(|k| t.get(k).get("overleveledRuns") == V::Bool(true)).collect();
+		checks.sort();
+		assert_eq!(checks, ["ruins-of-lordaeron", "wailing-caverns"], "the check-only rows");
+		for k in &checks {
+			let row = t.get(k);
+			assert!(row.get("max").is_undef() && row.get("floor").is_undef(), "{k}: check-only, no range or floor");
+		}
+	}
+
+	/// #3426: a talk objective named by its NPC stays a talk ("Speak with Falla"); one whose text is the quest log's
+	/// sentence (The Glowing Shard's "Speak with someone in Ratchet about the Glowing Shard" for Sputtervalve) is
+	/// kept as one line, an event's, so the page never reads "Speak with Speak with …"; an NPC the Codex does not
+	/// know keeps its text as the name.
+	#[test]
+	fn a_talk_whose_text_is_the_quest_log_s_sentence_reads_as_one_line_3426() {
+		let npcs = parse_json(r#"{ "3442": { "name": "Sputtervalve" }, "8418": { "name": "Falla Sagewind" } }"#).unwrap();
+		let none = V::obj();
+		let names = Names { npcs: &npcs, items: &none, objects: &none };
+		let objectives = parse_json(
+			r#"[
+			{ "type": "talk", "id": 3442, "count": 1, "text": "Speak with someone in Ratchet about the Glowing Shard" },
+			{ "type": "talk", "id": 8418, "count": 1, "text": "Falla Sagewind" },
+			{ "type": "talk", "id": 8418, "count": 1 },
+			{ "type": "talk", "id": 9999, "count": 1, "text": "Clubtoe" }
+		]"#,
+		)
+		.unwrap();
+		let out: Vec<(String, f64, String)> =
+			objectives_of(&objectives, &names).items().iter().map(|o| (o.get("k").to_js_string(), if o.get("id").truthy() { o.get("id").num() } else { 0.0 }, o.get("name").to_js_string())).collect();
+		let row = |k: &str, id: f64, name: &str| (k.to_string(), id, name.to_string());
+		assert_eq!(
+			out,
+			[row("event", 0.0, "Speak with someone in Ratchet about the Glowing Shard"), row("talk", 8418.0, "Falla Sagewind"), row("talk", 8418.0, "Falla Sagewind"), row("talk", 9999.0, "Clubtoe"),]
+		);
 	}
 }

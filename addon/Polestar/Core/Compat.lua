@@ -65,15 +65,37 @@ function Compat.GetPlayerFaction()
 	return nil
 end
 
+-- Unlike the display fallback in GetPlayerInfo, nil is not a level-one player.
+function Compat.GetPlayerLevel()
+	local level = readable(UnitLevel and UnitLevel("player"))
+	if type(level) == "number" and level >= 1 and level < math.huge and level == math.floor(level) then return level end
+end
+
+-- The realm's name, or nil when the client does not give it. Forever's
+-- client stopped telling addons the realm in 1.60.1 (a hotfix in November
+-- 2026): GetRealmName and GetNormalizedRealmName read "", GetRealmID 0.
+-- Compat's one reader of them. Saved data filed by realm (the Characters
+-- page, Materials' prices, Instances, Transit, Rares) then falls back to a
+-- realm-less key and takes over the entry filed under the old realm once
+-- (docs/ARCHITECTURE.md, "Unknown realm").
+local function realmText(fn)
+	local v = fn and readable(fn())
+	if type(v) == "string" and v ~= "" then return v end
+	return nil
+end
+
+function Compat.RealmName() return realmText(GetRealmName) end
+function Compat.NormalizedRealmName() return realmText(GetNormalizedRealmName) end
+
 function Compat.GetPlayerInfo()
 	local _, race = UnitRace("player")
 	local _, class = UnitClass("player")
 	local faction = Compat.GetPlayerFaction() or "Neutral"
 	return {
 		name = readable(UnitName("player")),
-		realm = GetRealmName and GetRealmName() or nil,
+		realm = Compat.RealmName(),
 		guid = readable(UnitGUID and UnitGUID("player")),
-		level = readable(UnitLevel("player")) or 1,
+		level = Compat.GetPlayerLevel() or 1,
 		xp = readable(UnitXP and UnitXP("player")) or 0,
 		xpMax = readable(UnitXPMax and UnitXPMax("player")) or 0,
 		race = readable(race),
@@ -192,18 +214,69 @@ function Compat.IsOnTaxi()
 	return readable(UnitOnTaxi and UnitOnTaxi("player")) and true or false
 end
 
+-- How the client gives the player's height this session (Compat.PlayerHeight):
+-- "real", or why there is none to use: "none" (no height, or a secret one),
+-- "zero" (exactly 0: Forever's client has given a height of 0 where the ground
+-- is at 12 yd, Ratchet; a real height is never exactly 0) or "fixed" (the same
+-- height to the last digit at FIXED_COUNT readings in a row, each FIXED_STEP
+-- yards or more from the one before it and taken on foot, 200 yd in all: a
+-- placeholder, not where the player stands; a different height ends it. A
+-- level floor may keep one height to the last digit along a street or a hall,
+-- hence the long run).
+-- Swimming at the water's level or carried on a deck, the height stays
+-- put for real: such readings neither count nor end it. nil before the first
+-- reading.
+local FIXED_STEP, FIXED_COUNT = 5, 40
+local heightMode
+local hInstance, hX, hY, hZ, hSame = nil, nil, nil, nil, 0
+
+-- Whether the player moves by their own speed and is not swimming. Unknown counts as on foot.
+local function onFoot()
+	if IsSwimming then
+		local ok, swimming = pcall(IsSwimming)
+		if not ok or isSecret(swimming) or swimming then return false end
+	end
+	if GetUnitSpeed then
+		local ok, speed = pcall(GetUnitSpeed, "player")
+		if not ok or isSecret(speed) or (type(speed) == "number" and speed <= 0) then return false end
+	end
+	return true
+end
+
+-- z as a height to use (nil when it is none of use), noting what the client gives.
+local function usableHeight(x, y, z, instance)
+	if type(z) ~= "number" then heightMode = "none"; return nil end
+	if z == 0 then heightMode = "zero"; return nil end
+	if hInstance ~= instance or hX == nil then
+		hInstance, hX, hY, hZ, hSame = instance, x, y, z, 0
+	elseif z ~= hZ then
+		hX, hY, hZ, hSame = x, y, z, 0
+	elseif (x - hX) * (x - hX) + (y - hY) * (y - hY) >= FIXED_STEP * FIXED_STEP then
+		hX, hY = x, y
+		if onFoot() then hSame = hSame + 1 end
+	end
+	if hSame >= FIXED_COUNT then heightMode = "fixed"; return nil end
+	heightMode = "real"
+	return z
+end
+
 -- The player's world position from UnitPosition: wx (north), wy (west), z
--- (nil when unread) and the instance map id, or nil while the client keeps it
--- secret or hides it. The one place UnitPosition is read. Forever's client
--- has given a height of exactly 0 where the ground is at 12 yd (Ratchet); a
--- real height is never exactly 0, so that one is unread too.
+-- (nil when there is no height to use: see heightMode above) and the instance
+-- map id, or nil while the client keeps it secret or hides it. The one place
+-- UnitPosition is read.
 function Compat.GetPlayerUnitPosition()
 	if not UnitPosition then return nil end
 	local ok, x, y, z, instance = pcall(UnitPosition, "player")
 	if not ok then return nil end
 	x, y, z, instance = readable(x), readable(y), readable(z), readable(instance)
 	if type(x) ~= "number" or type(y) ~= "number" or instance == nil then return nil end
-	return x, y, type(z) == "number" and z ~= 0 and z or nil, instance
+	return x, y, usableHeight(x, y, z, instance), instance
+end
+
+-- What the last UnitPosition reading gave for the height: "real", "none",
+-- "zero" or "fixed" (above); nil before any reading.
+function Compat.PlayerHeight()
+	return heightMode
 end
 
 -- The player's run speed in yd/s (GetUnitSpeed's second value), or nil while
@@ -297,6 +370,15 @@ function Compat.IsIndoors()
 	return inside and true or false
 end
 
+-- The client's swimming state: true swimming, false not, nil when the client lacks IsSwimming, it errors, or keeps it
+-- secret. Nav/Walk.lua's floor follow takes a water surface for the floor only while swimming.
+function Compat.IsSwimming()
+	if not IsSwimming then return nil end
+	local ok, swimming = pcall(IsSwimming)
+	if not ok or (swimming ~= nil and readable(swimming) == nil) then return nil end
+	return swimming and true or false
+end
+
 function Compat.IsShiftKeyDown()
 	return IsShiftKeyDown and IsShiftKeyDown() and true or false
 end
@@ -385,11 +467,25 @@ function Compat.IsOnQuest(questID)
 	return false
 end
 
+-- Whether questID is in the log and ready to hand in: the game's flag, and
+-- no counted item or kill line short of its count. The flag alone has been
+-- seen set with a line still at 0/1 (The Witch Doctor's Head with no
+-- Zum'rah's Head, #3639), which counted it among the hand-ins waiting
+-- elsewhere. Only those lines: their counts are the bag's and the kills';
+-- other kinds the client reports oddly (a skill line, #1952; an event the
+-- game ticks without a count), and there the flag stays the word. A quest
+-- with no lines (talk to someone, deliver an item) has only the flag.
+local COUNTED = { item = true, monster = true }
 function Compat.IsQuestReadyForTurnIn(questID)
 	if not (C_QuestLog and C_QuestLog.IsOnQuest and C_QuestLog.IsOnQuest(questID)) then return false end
-	if C_QuestLog.ReadyForTurnIn and C_QuestLog.ReadyForTurnIn(questID) then return true end
-	if C_QuestLog.IsComplete and C_QuestLog.IsComplete(questID) then return true end
-	return false
+	if not ((C_QuestLog.ReadyForTurnIn and C_QuestLog.ReadyForTurnIn(questID))
+		or (C_QuestLog.IsComplete and C_QuestLog.IsComplete(questID))) then return false end
+	local objs = Compat.GetQuestObjectives(questID)
+	for i = 1, objs and #objs or 0 do
+		local o = objs[i]
+		if COUNTED[o.type] and not o.finished and o.numFulfilled < o.numRequired then return false end
+	end
+	return true
 end
 
 -- Whether questID is in the log and failed (an escort lost, a timer run out,
@@ -423,6 +519,19 @@ end
 -- for the same quest once per goal on its line. The lines are read-only for
 -- every caller (one table per quest per moment, no longer one per call).
 local objMemo, objAt, objMoment = {}, nil, nil
+-- Whether an objective line's text names a placeholder (ObjectiveLabel, then
+-- Placeholder: some 15 string operations), kept per text: a line's text
+-- changes only with its count. Started over past PLACEHOLDER_KEEP texts.
+local placeholderOf, placeholderN, PLACEHOLDER_KEEP = {}, 0, 512
+local function placeholderText(text)
+	local hit = placeholderOf[text]
+	if hit == nil then
+		hit = Compat.Placeholder(Compat.ObjectiveLabel(text))
+		if placeholderN >= PLACEHOLDER_KEEP then placeholderOf, placeholderN = {}, 0 end
+		placeholderOf[text], placeholderN = hit, placeholderN + 1
+	end
+	return hit
+end
 function Compat.GetQuestObjectives(questID)
 	if not (C_QuestLog and C_QuestLog.GetQuestObjectives) then return nil end
 	local now, moment = GetTime and GetTime(), ns.Moment and ns.Moment()
@@ -453,7 +562,7 @@ function Compat.GetQuestObjectives(questID)
 			cur = req - 1
 		end
 		local text = o.text or ""
-		if Compat.Placeholder(Compat.ObjectiveLabel(text)) then text = "" end
+		if placeholderText(text) then text = "" end
 		out[i] = { text = text, type = o.type or "", finished = finished, numFulfilled = cur, numRequired = req }
 	end
 	if memo then objMemo[questID] = out end
@@ -486,13 +595,31 @@ function Compat.GetQuestTitle(questID)
 end
 
 -- The quests in the log, in log order (headers and hidden entries left out).
-function Compat.GetLogQuests()
+-- An optional set of quest IDs lets a reader interested in one quest use its
+-- index without asking the client for every entry.
+function Compat.GetLogQuests(only)
 	local out, QL = {}, C_QuestLog
 	if not (QL and QL.GetNumQuestLogEntries and QL.GetInfo) then return out end
+	if only then
+		local quest = next(only)
+		if not quest then return out end
+		if QL.GetLogIndexForQuestID and not next(only, quest) then
+			local i = readable(QL.GetLogIndexForQuestID(quest))
+			if type(i) == "number" and i > 0 then
+				local info = QL.GetInfo(i)
+				if info and readable(info.questID) == quest then
+					if not info.isHeader and not info.isHidden then out[1] = quest end
+					return out
+				end
+			elseif QL.IsOnQuest and not Compat.IsOnQuest(quest) then
+				return out
+			end
+		end
+	end
 	for i = 1, QL.GetNumQuestLogEntries() or 0 do
 		local info = QL.GetInfo(i)
 		local q = info and not info.isHeader and not info.isHidden and Compat.Readable(info.questID)
-		if type(q) == "number" and q > 0 then out[#out + 1] = q end
+		if type(q) == "number" and q > 0 and (not only or only[q]) then out[#out + 1] = q end
 	end
 	return out
 end
@@ -837,12 +964,22 @@ function Compat.ItemIcon(itemID)
 	return nil
 end
 
--- A spell's icon from its id, or nil.
+-- A spell's icon from its id (or, for a spell the player knows, its name: a profession's), or nil.
 function Compat.SpellIcon(spellID)
-	local fn = type(spellID) == "number" and ((C_Spell and C_Spell.GetSpellTexture) or GetSpellTexture)
+	local fn = (type(spellID) == "number" or (type(spellID) == "string" and spellID ~= "")) and ((C_Spell and C_Spell.GetSpellTexture) or GetSpellTexture)
 	if not fn then return nil end
 	local ok, icon = pcall(fn, spellID)
 	if ok and icon and not isSecret(icon) then return icon end
+	return nil
+end
+
+-- A spell's name in the client's language from its id, or nil when the client does not know it.
+function Compat.SpellName(spellID)
+	if type(spellID) ~= "number" then return nil end
+	local fn = (C_Spell and C_Spell.GetSpellName) or (GetSpellInfo and function(id) return (GetSpellInfo(id)) end)
+	if not fn then return nil end
+	local ok, name = pcall(fn, spellID)
+	if ok and type(name) == "string" and name ~= "" and not isSecret(name) then return name end
 	return nil
 end
 
@@ -864,6 +1001,16 @@ function Compat.ItemKind(itemID)
 	local ok, id, _, _, _, _, classID, subclassID = pcall(fn, itemID)
 	if not (ok and id) then return nil end
 	return classID, subclassID
+end
+
+-- An item's level (C_Item.GetItemInfo's itemLevel) from its id or link, or
+-- nil while the item is not cached.
+function Compat.ItemLevel(item)
+	local fn = (type(item) == "number" or type(item) == "string") and ((C_Item and C_Item.GetItemInfo) or GetItemInfo)
+	if not fn then return nil end
+	local ok, name, _, _, level = pcall(fn, item)
+	if not (ok and name and type(level) == "number" and not isSecret(level)) then return nil end
+	return level
 end
 
 -- How an item binds (C_Item.GetItemInfo's bindType: 0 not at all, 1 when
@@ -1066,6 +1213,16 @@ function Compat.GetContinentMap(uiMapID)
 	return result or nil
 end
 
+-- Whether a map is a continent or wider (Enum.UIMapType Continent = 2, World = 1, Cosmic = 0): the views where
+-- dense layers (rare and treasure pins, spawn markers) stay off. False for a zone or narrower, and when the client
+-- does not say.
+local ZONE_MAP_TYPE = 3
+function Compat.IsWideMap(uiMapID)
+	local info = uiMapID and C_Map and C_Map.GetMapInfo and C_Map.GetMapInfo(uiMapID)
+	local mapType = info and info.mapType
+	return type(mapType) == "number" and mapType < ZONE_MAP_TYPE
+end
+
 -- A unit's position on its best map (map, x and y in 0-100); nil where the
 -- client does not say or keeps the map or the position secret (#2533: the
 -- percent was worked out on a secret value, which the client blocks and logs
@@ -1193,7 +1350,7 @@ local SKILL_LINES = {
 	alchemy = 171, blacksmithing = 164, enchanting = 333, engineering = 202,
 	herbalism = 182, leatherworking = 165, mining = 186, skinning = 393,
 	tailoring = 197, cooking = 185, fishing = 356, ["first aid"] = 129,
-	riding = 762,
+	riding = 762, lockpicking = 633,
 }
 Compat.SKILL_LINES = SKILL_LINES
 
@@ -1248,6 +1405,15 @@ function Compat.IsItemEquipped(itemID)
 	local ok, worn = pcall(fn, itemID)
 	if not ok then return nil end
 	return worn and true or false
+end
+
+-- Whether the main hand wears a temporary enchant (a fishing lure on the pole, a poison, a sharpening stone):
+-- GetWeaponEnchantInfo's first return; nil when the client cannot say.
+function Compat.MainHandEnchanted()
+	if not GetWeaponEnchantInfo then return nil end
+	local ok, has = pcall(GetWeaponEnchantInfo)
+	if not ok then return nil end
+	return has and true or false
 end
 
 local function learnedRank(info)
@@ -1307,6 +1473,18 @@ function Compat.IsPlayerSpell(spellID)
 	return known and true or false
 end
 
+-- Whether the game lets the character cast the spell, its reagents and power
+-- included (a talent can do away with a reagent: a mage's Reagent Economy,
+-- #3815): true, false, or nil when the client cannot tell; then true when it
+-- is only the mana that is short.
+function Compat.IsSpellUsable(spellID)
+	local fn = (C_Spell and C_Spell.IsSpellUsable) or IsUsableSpell
+	if not (spellID and fn) then return nil end
+	local ok, usable, noMana = pcall(fn, spellID)
+	if not ok or (issecretvalue and (issecretvalue(usable) or issecretvalue(noMana))) then return nil end
+	return usable and true or false, noMana and true or false
+end
+
 -- Spells in the spellbook, and profession recipes (which are not).
 function Compat.IsSpellKnown(spellID)
 	if not spellID then return false end
@@ -1322,6 +1500,61 @@ function Compat.IsSpellKnown(spellID)
 		if recipe and recipe.learned then return true end
 	end
 	return false
+end
+
+-- Whether the spellbook holds a spell named `name` (the client's language),
+-- whatever its id: one ability can come under several ids (#3020: Tame Beast
+-- from a Highborne hunter's own chain; #1935: Bear Form from Zephras Isle's
+-- Strength and Mercy). The names are read once per spellbook change
+-- (SPELLS_CHANGED, LEARNED_SPELL_IN_TAB). False when the client lists none.
+local bookNames -- name -> true; nil: read again
+function Compat.KnowsSpellNamed(name)
+	if type(name) ~= "string" or name == "" then return false end
+	if not bookNames then
+		bookNames = {}
+		local SB = C_SpellBook
+		local spellName = (C_Spell and C_Spell.GetSpellName) or (GetSpellInfo and function(id) return (GetSpellInfo(id)) end)
+		local function add(id)
+			local n = id and spellName and readable(spellName(id))
+			if type(n) == "string" then bookNames[n] = true end
+		end
+		if SB and SB.GetNumSpellBookSkillLines and SB.GetSpellBookSkillLineInfo and SB.GetSpellBookItemInfo then
+			local bank = Enum and Enum.SpellBookSpellBank and Enum.SpellBookSpellBank.Player or 0
+			for i = 1, SB.GetNumSpellBookSkillLines() or 0 do
+				local line = SB.GetSpellBookSkillLineInfo(i)
+				local off = line and line.itemIndexOffset or 0
+				for k = off + 1, off + (line and line.numSpellBookItems or 0) do
+					local info = SB.GetSpellBookItemInfo(k, bank)
+					if info then add(info.spellID) end
+				end
+			end
+		elseif GetNumSpellTabs and GetSpellTabInfo and GetSpellBookItemInfo then
+			for i = 1, GetNumSpellTabs() or 0 do
+				local _, _, off, n = GetSpellTabInfo(i)
+				for k = (off or 0) + 1, (off or 0) + (n or 0) do
+					local kind, id = GetSpellBookItemInfo(k, "spell")
+					if kind == "SPELL" then add(id) end
+				end
+			end
+		end
+	end
+	return bookNames[name] == true
+end
+if ns.RegisterEvent then
+	for _, event in ipairs({ "SPELLS_CHANGED", "LEARNED_SPELL_IN_TAB", "PLAYER_ENTERING_WORLD" }) do
+		ns.RegisterEvent(event, function() bookNames = nil end)
+	end
+end
+
+-- Whether the character knows spell `id`: by its id, else by its name in the
+-- spellbook (KnowsSpellNamed: another race's chain teaches the same ability
+-- under another id). `english`: the name to look for when the client has none
+-- for the id.
+function Compat.KnowsSpell(id, english)
+	if Compat.IsSpellKnown(id) then return true end
+	local name = C_Spell and C_Spell.GetSpellName and readable(C_Spell.GetSpellName(id))
+	if type(name) ~= "string" or name == "" then name = english end
+	return Compat.KnowsSpellNamed(name)
 end
 
 -- A skill line's name in the client's language (C_SkillInfo by ID, else the

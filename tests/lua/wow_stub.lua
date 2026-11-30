@@ -8,7 +8,8 @@
 -- Frames are plain tables. A capitalized method that is not implemented below
 -- resolves to a no-op returning nil, so the long tail of Set* calls is accepted.
 --
---   stub.fire(event, ...)    deliver a game event to every frame registered for it
+--   stub.fire(event, ...)    deliver a game event to every frame registered for it (a frame registered with
+--                            RegisterUnitEvent only when the event's first argument is one of its units)
 --   stub.advance(seconds)    move the clock frame by frame (0.05 s): OnUpdate scripts, then the timers due as
 --                            the frame starts; one a timer makes for now (C_Timer.After(0)) runs next frame,
 --                            as in the client
@@ -126,10 +127,25 @@ function Methods.HookScript(self, name, fn)
 end
 
 -- Events
-function Methods.RegisterEvent(self, ev) self.events[ev] = true end
-function Methods.RegisterUnitEvent(self, ev) self.events[ev] = true end
-function Methods.UnregisterEvent(self, ev) self.events[ev] = nil end
-function Methods.UnregisterAllEvents(self) self.events = {} end
+function Methods.RegisterEvent(self, ev)
+	self.events[ev] = true
+	if self.eventUnits then self.eventUnits[ev] = nil end
+end
+function Methods.RegisterUnitEvent(self, ev, ...)
+	self.events[ev] = true
+	self.eventUnits = self.eventUnits or {}
+	local units = {}
+	for i = 1, select("#", ...) do units[select(i, ...)] = true end
+	self.eventUnits[ev] = units
+end
+function Methods.UnregisterEvent(self, ev)
+	self.events[ev] = nil
+	if self.eventUnits then self.eventUnits[ev] = nil end
+end
+function Methods.UnregisterAllEvents(self)
+	self.events = {}
+	self.eventUnits = nil
+end
 function Methods.IsEventRegistered(self, ev) return self.events[ev] == true end
 
 -- Visibility. With stub.cascadeVisibility on, as in the client: showing or
@@ -267,6 +283,11 @@ function Methods.Click(self, button) RunScript(self, "OnClick", button or "LeftB
 function Methods.SetText(self, t)
 	if stub.strictFonts and self.kind == "FontString" and t ~= nil and t ~= "" and not (self.font or self.fontObject or self.psTemplate) then
 		error("FontString:SetText(): Font not set", 2)
+	end
+	-- The client keeps no empty text: GetText answers nil after SetText(""). Only while stub.emptyTextNil is on.
+	if stub.emptyTextNil and self.kind == "FontString" and (t == "" or t == nil) then
+		self.text, self.highlight = nil, nil
+		return
 	end
 	self.text = t == nil and nil or tostring(t)
 	self.highlight = nil
@@ -575,7 +596,8 @@ end
 function stub.fire(ev, ...)
 	local list = {}
 	for _, f in ipairs(stub.frames) do
-		if f.events[ev] then list[#list + 1] = f end
+		local units = f.events[ev] and f.eventUnits and f.eventUnits[ev]
+		if f.events[ev] and (not units or units[(...)]) then list[#list + 1] = f end
 	end
 	for _, f in ipairs(list) do RunScript(f, "OnEvent", ev, ...) end
 end
@@ -954,6 +976,8 @@ function GameTooltip.ClearLines(self) self.lines = {} end
 function GameTooltip.AddLine(self, text) table.insert(self.lines, tostring(text)) end
 function GameTooltip.AddDoubleLine(self, l, r) table.insert(self.lines, tostring(l) .. " | " .. tostring(r)) end
 function GameTooltip.SetText(self, text) self.lines = { tostring(text) } end
+-- The link the tooltip was last set to (W.QuestTip, W.ItemTip); its lines are the client's, not drawn here.
+function GameTooltip.SetHyperlink(self, link) self.link = link end
 function GameTooltip.GetOwner(self) return self.owner end
 DEFAULT_CHAT_FRAME = CreateFrame("Frame", "ChatFrame1", UIParent)
 function DEFAULT_CHAT_FRAME.AddMessage(_, msg) table.insert(stub.messages, tostring(msg)) end
@@ -1197,7 +1221,7 @@ function date(fmt, t)
 end
 function debugprofilestop() return stub.now * 1000 end
 function GetFramerate() return 60 end
-function GetBuildInfo() return "1.60.1", "70338", "Oct  1 2026", 16001 end
+function GetBuildInfo() return "1.60.1", stub.clientBuild or "70338", "Oct  1 2026", 16001 end
 function GetLocale() return "enUS" end
 function GetRealmName() return "Test Realm" end
 function GetNormalizedRealmName() return "TestRealm" end
@@ -1248,6 +1272,7 @@ function C_AddOns.GetAddOnInfo(key)
 	local a = addonEntry(key)
 	if not a then return nil, nil, nil, false, "MISSING", nil, false end
 	local reason = a.reason
+	if reason == nil and a.demand == true then reason = "DEMAND_LOADED" end
 	if (reason == "DEMAND_LOADED" or reason == "DEP_DEMAND_LOADED") and stub.addonsLoaded[a.name] then reason = nil end
 	return a.name, a.title or a.name, a.notes, reason == nil, reason, "INSECURE", false
 end
@@ -1421,7 +1446,7 @@ end
 
 local function deliver(f, ran, mouse)
 	mouse = mouse or "LeftButton"
-	local digit = ({ LeftButton = "1", RightButton = "2", MiddleButton = "3" })[mouse]
+	local digit = ({ LeftButton = "1", RightButton = "2", MiddleButton = "3", Button4 = "4", Button5 = "5" })[mouse]
 	for _, down in ipairs({ true, false }) do
 		local c = f.clicks or { LeftButtonUp = true }
 		if c[down and "AnyDown" or "AnyUp"] or c[mouse .. (down and "Down" or "Up")] then

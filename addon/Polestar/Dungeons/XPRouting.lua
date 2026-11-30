@@ -234,7 +234,7 @@ function X.Sample()
 end
 
 function X.Begin(key,mode)
-	local d, forecast = D.Get(key), D.RunXP(key,mode)
+	local d, forecast = D.Get(key), D.ForecastRunXP(key,mode)
 	if not d or not forecast or Lv.Player().faction ~= "Alliance" then return nil,"missing" end
 	local st = state()
 	st.enabled = true
@@ -297,7 +297,7 @@ for _, ev in ipairs({"GUIDE_CHANGED","STEP_CHANGED","CODEX_LOADED","QUESTDB_LOAD
 local POPUP="POLESTAR_DUNGEON_XP"
 function D.ConfirmRun(key,mode)
 	mode=mode=="boosted" and "boosted" or "normal"
-	local forecast=D.RunXP(key,mode)
+	local forecast=D.ForecastRunXP(key,mode)
 	if not forecast or not D.IsEnabled() then return nil,"missing" end
 	if not (StaticPopupDialogs and StaticPopup_Show) then return nil,"dialog" end
 	local plan=X.Plan(forecast.low)

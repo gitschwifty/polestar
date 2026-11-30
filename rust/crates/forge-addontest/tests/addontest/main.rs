@@ -5,6 +5,8 @@ mod alts;
 mod api;
 #[path = "auction-buys.rs"]
 mod auction_buys;
+#[path = "auction-search.rs"]
+mod auction_search;
 mod automation;
 #[path = "automation-accept-off.rs"]
 mod automation_accept_off;
@@ -40,6 +42,8 @@ mod data_addons;
 mod death_arrow;
 #[path = "docs-packs.rs"]
 mod docs_packs;
+#[path = "dsl-areas.rs"]
+mod dsl_areas;
 #[path = "dsl-farm.rs"]
 mod dsl_farm;
 #[path = "dsl-gossip-wait.rs"]
@@ -48,6 +52,8 @@ mod dsl_gossip_wait;
 mod dsl_guide_reward;
 #[path = "dsl-loop.rs"]
 mod dsl_loop;
+#[path = "dsl-loops.rs"]
+mod dsl_loops;
 #[path = "dsl-rewards.rs"]
 mod dsl_rewards;
 #[path = "dsl-shared-candidates.rs"]
@@ -72,6 +78,8 @@ mod e2e;
 mod engine;
 #[path = "engine-abandon-destroy.rs"]
 mod engine_abandon_destroy;
+#[path = "engine-ahead-later.rs"]
+mod engine_ahead_later;
 #[path = "engine-aim-accept-first.rs"]
 mod engine_aim_accept_first;
 #[path = "engine-along.rs"]
@@ -80,6 +88,8 @@ mod engine_along;
 mod engine_already_across;
 #[path = "engine-alt-start.rs"]
 mod engine_alt_start;
+#[path = "engine-arrival-height.rs"]
+mod engine_arrival_height;
 #[path = "engine-carried.rs"]
 mod engine_carried;
 #[path = "engine-carried-work.rs"]
@@ -88,6 +98,8 @@ mod engine_carried_work;
 mod engine_cast;
 #[path = "engine-catchup.rs"]
 mod engine_catchup;
+#[path = "engine-current-log.rs"]
+mod engine_current_log;
 #[path = "engine-die.rs"]
 mod engine_die;
 #[path = "engine-direct.rs"]
@@ -102,6 +114,8 @@ mod engine_dwell;
 mod engine_empty_stop;
 #[path = "engine-enter.rs"]
 mod engine_enter;
+#[path = "engine-escort-choice.rs"]
+mod engine_escort_choice;
 #[path = "engine-exact-points.rs"]
 mod engine_exact_points;
 #[path = "engine-faction-levels.rs"]
@@ -128,6 +142,8 @@ mod engine_group_default;
 mod engine_guide_end;
 #[path = "engine-heights.rs"]
 mod engine_heights;
+#[path = "engine-held-quests.rs"]
+mod engine_held_quests;
 #[path = "engine-keep.rs"]
 mod engine_keep;
 #[path = "engine-l10n.rs"]
@@ -136,6 +152,10 @@ mod engine_l10n;
 mod engine_left_out;
 #[path = "engine-level.rs"]
 mod engine_level;
+#[path = "engine-level-carry.rs"]
+mod engine_level_carry;
+#[path = "engine-level-gate.rs"]
+mod engine_level_gate;
 #[path = "engine-level-hold.rs"]
 mod engine_level_hold;
 #[path = "engine-level-pick.rs"]
@@ -148,18 +168,24 @@ mod engine_lost_quest;
 mod engine_manual;
 #[path = "engine-materials.rs"]
 mod engine_materials;
+#[path = "engine-meet-kills.rs"]
+mod engine_meet_kills;
 #[path = "engine-money-task.rs"]
 mod engine_money_task;
 #[path = "engine-next-when.rs"]
 mod engine_next_when;
 #[path = "engine-notyet.rs"]
 mod engine_notyet;
+#[path = "engine-npc-arrival.rs"]
+mod engine_npc_arrival;
 #[path = "engine-packs.rs"]
 mod engine_packs;
 #[path = "engine-pin.rs"]
 mod engine_pin;
 #[path = "engine-professions.rs"]
 mod engine_professions;
+#[path = "engine-repeatable.rs"]
+mod engine_repeatable;
 #[path = "engine-reset.rs"]
 mod engine_reset;
 #[path = "engine-review.rs"]
@@ -180,6 +206,8 @@ mod engine_skipquest;
 mod engine_skipto;
 #[path = "engine-smart.rs"]
 mod engine_smart;
+#[path = "engine-stutter.rs"]
+mod engine_stutter;
 #[path = "engine-tab-restore.rs"]
 mod engine_tab_restore;
 #[path = "engine-tabs.rs"]
@@ -188,6 +216,8 @@ mod engine_tabs;
 mod engine_talk;
 #[path = "engine-training.rs"]
 mod engine_training;
+#[path = "engine-travel-steps.rs"]
+mod engine_travel_steps;
 #[path = "engine-unavailable.rs"]
 mod engine_unavailable;
 #[path = "engine-upgrade.rs"]
@@ -196,6 +226,8 @@ mod engine_upgrade;
 mod engine_upgrade_twice;
 #[path = "engine-vendor.rs"]
 mod engine_vendor;
+#[path = "engine-via-steps.rs"]
+mod engine_via_steps;
 #[path = "engine-wait.rs"]
 mod engine_wait;
 #[path = "engine-waypoint-keys.rs"]
@@ -224,6 +256,10 @@ mod engine_zone_walk;
 mod faction_guides;
 #[path = "flight-map-notice.rs"]
 mod flight_map_notice;
+#[path = "free-mode.rs"]
+mod free_mode;
+#[path = "free-mode-menu.rs"]
+mod free_mode_menu;
 mod gamepad;
 #[path = "gamepad-ui.rs"]
 mod gamepad_ui;
@@ -254,6 +290,7 @@ mod guides_end_early;
 mod guides_end_places;
 #[path = "guides-memory.rs"]
 mod guides_memory;
+mod handins;
 mod harness;
 #[path = "hide-all.rs"]
 mod hide_all;
@@ -275,10 +312,14 @@ mod lookup_codex;
 mod lookup_elites;
 #[path = "lookup-guides.rs"]
 mod lookup_guides;
+#[path = "lookup-skyborne.rs"]
+mod lookup_skyborne;
 #[path = "lookup-tooltip-performance.rs"]
 mod lookup_tooltip_performance;
 #[path = "lua-helper-paths.rs"]
 mod lua_helper_paths;
+#[path = "mage-teleports.rs"]
+mod mage_teleports;
 mod maps;
 #[path = "maps-arcade.rs"]
 mod maps_arcade;
@@ -290,12 +331,16 @@ mod maps_reveal;
 mod maps_services;
 #[path = "memory-session.rs"]
 mod memory_session;
+#[path = "mob-markers.rs"]
+mod mob_markers;
 mod names;
 #[path = "names-memory.rs"]
 mod names_memory;
 #[path = "names-shown.rs"]
 mod names_shown;
 mod nav;
+#[path = "nav-arrow-eta.rs"]
+mod nav_arrow_eta;
 #[path = "nav-arrow-look.rs"]
 mod nav_arrow_look;
 #[path = "nav-crossings.rs"]
@@ -332,6 +377,8 @@ mod nav_route_look;
 mod nav_route_sparkle;
 #[path = "nav-router.rs"]
 mod nav_router;
+#[path = "nav-rune-stop.rs"]
+mod nav_rune_stop;
 #[path = "nav-spf.rs"]
 mod nav_spf;
 #[path = "nav-trail.rs"]
@@ -357,6 +404,8 @@ mod packs_registry;
 #[path = "packs-visibility.rs"]
 mod packs_visibility;
 mod party;
+#[path = "party-card.rs"]
+mod party_card;
 #[path = "party-chat.rs"]
 mod party_chat;
 #[path = "party-group.rs"]
@@ -366,13 +415,25 @@ mod party_pair;
 #[path = "party-sync.rs"]
 mod party_sync;
 mod pause;
+#[path = "perf-guide-switch.rs"]
+mod perf_guide_switch;
+#[path = "perf-measure-ceiling.rs"]
+mod perf_measure_ceiling;
+#[path = "perf-pick-memo.rs"]
+mod perf_pick_memo;
 #[path = "perf-probe.rs"]
 mod perf_probe;
+#[path = "perf-router.rs"]
+mod perf_router;
+#[path = "perf-zone-repick.rs"]
+mod perf_zone_repick;
 mod placeholders;
 mod profiles;
 mod qol;
 #[path = "qol-bagglow.rs"]
 mod qol_bagglow;
+#[path = "qol-disenchant.rs"]
+mod qol_disenchant;
 #[path = "qol-items.rs"]
 mod qol_items;
 #[path = "qol-loot-track.rs"]
@@ -385,6 +446,8 @@ mod qol_spells;
 mod qol_target_list;
 #[path = "quest-links.rs"]
 mod quest_links;
+#[path = "quest-races.rs"]
+mod quest_races;
 #[path = "questdb-memory.rs"]
 mod questdb_memory;
 mod quests;
@@ -410,6 +473,8 @@ mod recorder_progress;
 mod recorder_route;
 mod release;
 mod riding;
+#[path = "route-cast.rs"]
+mod route_cast;
 #[path = "route-experimental.rs"]
 mod route_experimental;
 #[path = "route-plan.rs"]
@@ -449,6 +514,7 @@ mod skins_sweep;
 mod stranded;
 mod syntax;
 mod talents;
+mod tetris;
 mod theme;
 #[path = "theme-skin-api.rs"]
 mod theme_skin_api;
@@ -466,6 +532,8 @@ mod ui_card;
 mod ui_dungeons;
 #[path = "ui-game-menu.rs"]
 mod ui_game_menu;
+#[path = "ui-group-mark.rs"]
+mod ui_group_mark;
 #[path = "ui-guide-end.rs"]
 mod ui_guide_end;
 #[path = "ui-headsup-card.rs"]
@@ -474,6 +542,10 @@ mod ui_headsup_card;
 mod ui_import;
 #[path = "ui-journey.rs"]
 mod ui_journey;
+#[path = "ui-layers.rs"]
+mod ui_layers;
+#[path = "ui-layout-card.rs"]
+mod ui_layout_card;
 #[path = "ui-left-out.rs"]
 mod ui_left_out;
 #[path = "ui-long-translations.rs"]
@@ -486,6 +558,8 @@ mod ui_look_glow;
 mod ui_look_guidewindow;
 #[path = "ui-look-guidewindow-copy.rs"]
 mod ui_look_guidewindow_copy;
+#[path = "ui-look-guidewindow-tabstyles.rs"]
+mod ui_look_guidewindow_tabstyles;
 #[path = "ui-look-theme.rs"]
 mod ui_look_theme;
 #[path = "ui-look-toasts.rs"]
@@ -540,6 +614,8 @@ mod ui_update;
 mod ui_welcome;
 #[path = "ui-whatsnew.rs"]
 mod ui_whatsnew;
+#[path = "ui-when-passed.rs"]
+mod ui_when_passed;
 #[path = "ui-while-here.rs"]
 mod ui_while_here;
 #[path = "ui-window-drag.rs"]

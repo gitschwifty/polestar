@@ -51,7 +51,7 @@ local function killRun(t, count, mob, bosses, highest)
 	return total
 end
 
-function D.RunXP(key, mode, p)
+function D.ForecastRunXP(key, mode, p)
 	local d = D.Get(key)
 	if not d then return nil end
 	p = p or Levels.Player()
