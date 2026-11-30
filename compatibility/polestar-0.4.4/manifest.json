@@ -1,0 +1,100 @@
+{
+  "base_version": "0.4.4",
+  "release_zip_sha256": "5ae3e5a2762cb8c596e7cfdeb29f4474385ac846ae0d1b7591a571a85395cc17",
+  "files": [
+    {
+      "path": "Polestar/Core/Engine.lua",
+      "original_sha256": "e4cbac46ef62bbc94635001f52f9d2fc6ec108814575a1945712fffa802f4d57",
+      "test_sha256": "a3c2a25f536ee7b29f1ad69325699b0bf5bf2fa1f558bb7558564bf705bdda9f"
+    },
+    {
+      "path": "Polestar/Core/Guides.lua",
+      "original_sha256": "022fdbb6d591a65f596852f4fa57564d087699e9a2dc5ff3d40a91db01856de7",
+      "test_sha256": "045dbec7fdc6212266082f4361686d3f06bbad6c35674bfef3a89c827b0458d3"
+    },
+    {
+      "path": "Polestar/Core/Init.lua",
+      "original_sha256": "5382751dab4e6d3a7252ddc380c023012bc54d9fc9c194647c943a13cd5d9741",
+      "test_sha256": "616501586fb3248f1e11f6e195e5e27974b36204dd45ee47a5f440da17bbb262"
+    },
+    {
+      "path": "Polestar/Dungeons/Departure.lua",
+      "original_sha256": null,
+      "test_sha256": "6cac9ea4a8517e153b5a576cdff2f691de3f1a19ed9c8fac90ce6bc675b50dbc"
+    },
+    {
+      "path": "Polestar/Dungeons/Dungeons.lua",
+      "original_sha256": "f2f08863a1bfd51c524719c02deb5b9424ad381f026d6a7de1324dc69b8be6ed",
+      "test_sha256": "5350ee2559eec71cedeb57303c49f10d1bc8358c02ebcd9684f075dd48c67093"
+    },
+    {
+      "path": "Polestar/Dungeons/Dungeons.xml",
+      "original_sha256": "0b9ce15fe9f11eb3767ef89e0aadfdc4695fd39e1dd6d6118c9ce321bcb60de0",
+      "test_sha256": "aa95d3ff23c4fd23a73b289c3c62575ce8c6a46a5f7abcdf775feec965a3a68c"
+    },
+    {
+      "path": "Polestar/Dungeons/Handin.lua",
+      "original_sha256": "b67b8050cda49715a01e791960cd4e5b1263c8ea4c7551b049ac16ef8da813c5",
+      "test_sha256": "90f4dc619212afa062b8af3672d4e08c903ecf7cedc06c07921413d4abc20d3a"
+    },
+    {
+      "path": "Polestar/Dungeons/Nearby.lua",
+      "original_sha256": "950ad817e95c9d8bbd7513d9d0618e2f1d4a5a798ffe979f226aa26f97185a1a",
+      "test_sha256": "7b29bedfcce096f0e6fc3c9cf6b0f85737a8370f8769cf4cd9b748cdc6f9a2b2"
+    },
+    {
+      "path": "Polestar/Dungeons/Pickup.lua",
+      "original_sha256": "d1bdbfb28c66607a8b7954d58a6d3321a765e54a5ee2b405202af5ebd10e03f4",
+      "test_sha256": "517fa91133ecfdc48116f61d8022c213a64cbbe3c73bd2cbed00d3a29d760560"
+    },
+    {
+      "path": "Polestar/Dungeons/RunXP.lua",
+      "original_sha256": null,
+      "test_sha256": "f855b3956b5cb844e16bccde7a582efa765700cea6ec0b2c73dbcc649db37f7a"
+    },
+    {
+      "path": "Polestar/Dungeons/XPRouting.lua",
+      "original_sha256": null,
+      "test_sha256": "89e1fb5da7c0bee2980da57faa554467dc4a9939b6063f0347f41b2068c1c2ec"
+    },
+    {
+      "path": "Polestar/UI/DungeonToast.lua",
+      "original_sha256": "33df3fe6b706e705d68809ddd74ccbe6faf2c1ce5f6121a198ddc4c6b8405fef",
+      "test_sha256": "11eab012776abd7723855b3cf6a92e274590267fdd822f4b1569191e25374eb6"
+    },
+    {
+      "path": "Polestar/UI/GuideFrame.lua",
+      "original_sha256": "a1b68c931485d2950b42c5fa683aeff4235722b9468db2be294cc1fbd901ee99",
+      "test_sha256": "aeb7ef9367e74833c71e1b8085867399208c006d9bba967a97b9184dcb455bfa"
+    },
+    {
+      "path": "Polestar/UI/GuideFrameBanner.lua",
+      "original_sha256": "0b79e564e7803538e1d83aa5e182508f68ab6de4a3cac868a7d8beedcedb41a8",
+      "test_sha256": "0f6af468acb71930068024558c52b1ebc218358f65c32cc33c595699fc0abe16"
+    },
+    {
+      "path": "Polestar/UI/SleepingBagRoute.lua",
+      "original_sha256": null,
+      "test_sha256": "1dbff250739830ecf6cd3864ef2bc9532b3dd35a4730469894edd9f93cf27525"
+    },
+    {
+      "path": "Polestar/UI/UI.xml",
+      "original_sha256": "124e0f9511c2af932f50a9c38c24ecae1cb7c4c7306e42c8ee8f92cd870ce57c",
+      "test_sha256": "0f1e917eaff8c6500aca446911f5d743ae0150174b4fd9abd7eae69ece88084c"
+    },
+    {
+      "path": "Polestar_Options/Dungeons/Options.lua",
+      "original_sha256": "395b914765fb54b867bf7daccce1495817a64271ec63d767eb53eaa9a929f0ae",
+      "test_sha256": "2d73f4c22bbbac55b62db391a86104f55eebeada34f9c622a476b005705c7f16"
+    },
+    {
+      "path": "Polestar_Options/UI/Options.lua",
+      "original_sha256": "597d35399cf085824be8b33eb1ab74e4224acfac299c7234d48d94d0e4ee7c7d",
+      "test_sha256": "92a7863e6da7923595a8ff7d608a37beeccf26bf63fba1ab03112af96097cbe2"
+    }
+  ],
+  "preserved": {
+    "Polestar/Polestar.toc": "65af818ba4b70224150dd4a3c1915fedae3547809289395b2ececfe98bccc3a7",
+    "Polestar_Options/Polestar_Options.toc": "ba42023dce2480a15c95cada439806fef1bf157ff55119f95c11e5a28e848ed1"
+  }
+}

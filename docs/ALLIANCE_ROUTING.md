@@ -1,16 +1,13 @@
 # Alliance nearby quests and dungeon departures
 
-## Review status — November 26, 2026
+## Release compatibility
 
-The source implementation is split into focused commits for dungeon preparation,
-nearby cross-guide routing and actual-XP-funded outdoor omissions. It remains
-based on the existing 0.4.1.1 checkout; the separate 0.4.3 compatibility bundle
-records the tested installed port. Do not overwrite a newer release with this
-older source tree. Installed game files and settings were unchanged by cleanup.
-
-All 42 focused source tests passed for nearby routing, departures, XP accounting
-and Sleeping Bag lifecycle. Reference-data checks, route generation and native
-gameplay acceptance remain separate. See [pre-PR review notes](PRE_PR_REVIEW.md).
+The Alliance routing branch includes upstream Polestar 0.4.4. Apply the
+matching [0.4.4 release patch](../compatibility/polestar-0.4.4/README.md)
+to the official ZIP. Patches for
+[0.4.3.1](../compatibility/polestar-0.4.3.1/README.md) and
+[0.4.3](../compatibility/polestar-0.4.3/README.md) are also available.
+The [pre-PR review notes](PRE_PR_REVIEW.md) record the earlier review.
 
 This local change applies shared runtime behavior to all 36 shipped Alliance
 leveling guides. It does not rewrite their authored order or generate new
